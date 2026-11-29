@@ -283,7 +283,7 @@ func TestSearchConnectorNexusReload(t *testing.T) {
 	wantCredentials(t, s, "second", "ns-1")
 }
 
-// Material that cannot be used keeps the loaded credentials: a cert caught mid-write without its key, an
+// A config that cannot be used keeps the loaded credentials: a cert caught mid-write without its key, an
 // emptied CA (which would turn off server verification), an emptied token, a switch to Nexus, or a missing
 // ramdisk.
 func TestSearchConnectorKeepsCredentialsOnABadReload(t *testing.T) {
