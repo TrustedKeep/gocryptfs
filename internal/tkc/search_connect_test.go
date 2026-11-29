@@ -450,7 +450,7 @@ func TestSearchConnectorLoadProvider(t *testing.T) {
 	}
 }
 
-// Without a namespace, Nexus calls carry no Namespace header, so Nexus uses its default, as v1 did.
+// Without a namespace, Nexus calls carry no Namespace header, so Nexus uses its default.
 func TestSearchConnectorNexusWithoutNamespace(t *testing.T) {
 	var calls []searchCall
 	s := newTestNexusConnector(fakeSearchKMS(&calls))
@@ -519,7 +519,7 @@ func driveSearch(t *testing.T, s *searchConnector) {
 }
 
 // Nexus gets keep's bodies at its own paths, on the host as given and with a Namespace header in place of the
-// token. Without the marker, keep's URLs and headers stay exactly as they were.
+// token. Without the marker, calls use keep's URLs and headers.
 func TestSearchConnectorRoutes(t *testing.T) {
 	var keepCalls, nexusCalls []searchCall
 	driveSearch(t, newTestSearchConnector(fakeSearchKMS(&keepCalls)))

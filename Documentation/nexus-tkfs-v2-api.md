@@ -71,8 +71,8 @@ The status mapping is the same as in keep mode, and unit tests in `search_connec
 | 200 | success | a heartbeat resets the failure count |
 | 403 | `ErrDenied`, returned at once | a refusal: fails a mount that is starting and suspends a running one; unwrap is not retried |
 | 401 | `ErrUnauthenticated`, returned at once | fails a mount that is starting; a running mount counts it as a missed heartbeat, and three in a row suspend it |
-| 404, 501 | the client tries the next host; `ErrNotImplemented` once every host answered so | fails a mount that is starting; a running mount counts it as a missed heartbeat; a rotation exits 34 |
-| anything else, or a transport error | an outage; the client tries the next host | once every host has failed, the same as 401 |
+| 404, 501 | the client tries the next host; `ErrNotImplemented` once every host answered so | fails a mount that is starting, and a rotation demanded before mounting exits 34; a running mount counts it as a missed heartbeat or a failed rotation, and three in a row suspend it |
+| anything else, or a transport error | an outage; the client tries the next host | once every host has failed, a mount that is starting retries and then exits 36; a running mount counts it as a missed heartbeat, and three in a row suspend it |
 
 409 is the gateway's `-sharedstorage` refusal. Nexus never returns it, and this client would read it as an outage.
 
@@ -92,4 +92,5 @@ The status mapping is the same as in keep mode, and unit tests in `search_connec
 
 - **The namespace is only soft-bound.** It is whatever the client sends, checked only for existence, so any system-subject cert can reach any namespace. A wrong or missing `gw.namespace` silently mints the KEK in that namespace, or in `default`.
 - **Deleting the Nexus user revokes slowly.** It produces 401s, so the mount suspends only after three missed heartbeats. Removing the subject from `systemsubjects` produces 403 and suspends it at once.
+- **A filesystem stays with the service and namespace that minted its KEK.** Nothing in the filesystem records them, so after lizard's namespace changes or the host moves between keep and Nexus, every unwrap finds no KEK (503) and each restart exits 36 (`KeyServiceUnreachable`). A running mount keeps the service and namespace it mounted with until it restarts.
 - **Older Nexus builds** send `/tkfsdatakey/*` to the lizard proxy. Whatever comes back, the mount is refused before it serves.
