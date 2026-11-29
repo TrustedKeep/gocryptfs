@@ -11,8 +11,10 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TrustedKeep/tkutils/v2/diskutil"
@@ -94,15 +96,28 @@ const searchHTTPTimeout = 10 * time.Second
 type searchConnector struct {
 	nodeID   string
 	identity instanceIdentity
+	// provider is set at mount and never changes, since the filesystem's KEK lives in the service that minted it.
 	provider searchProvider
+	ramdisk  string // "" skips refresh, for a connector built without one
+
+	// mu guards the material and what was built from it, which refresh swaps when lizard renews them.
+	mu       sync.Mutex
+	material searchMaterial
 	// auth is sent in provider.authHeader on every call unless empty, as it is for Nexus without a namespace.
 	auth     string
 	kmsHosts []string
 	client   *http.Client
 }
 
-// newSearchConnector reads the ramdisk lizard writes before launching gocryptfs; missing material is fatal.
-// Nothing but identity changes afterwards, so calls read the rest unlocked and new certs need a remount.
+// searchMaterial is the ramdisk file set a client is built from; the token is read only for keep.
+type searchMaterial struct {
+	cert, key, ca, token, hosts []byte
+	nexus                       bool
+	namespace                   string
+}
+
+// newSearchConnector loads the ramdisk-provisioned material and builds the mTLS client. lizard
+// writes the ramdisk before launching gocryptfs, so a missing or unusable file set at mount is fatal.
 func newSearchConnector(nodeID string) *searchConnector {
 	if nodeID == "" {
 		tlog.Fatal.Printf("search connector: NodeID is required")
@@ -124,55 +139,92 @@ func newSearchConnector(nodeID string) *searchConnector {
 }
 
 func (s *searchConnector) load(ramdisk string) error {
-	read := func(name string) ([]byte, error) {
-		return os.ReadFile(fmt.Sprintf("%s/%s", ramdisk, name))
-	}
-	nexus, namespace, err := readSearchProvider(read)
+	m, err := readSearchMaterial(ramdisk)
 	if err != nil {
 		return err
 	}
-	certPEM, err := read(searchCertFile)
+	client, auth, hosts, err := m.build()
 	if err != nil {
-		return fmt.Errorf("reading search client cert: %w", err)
+		return err
 	}
-	keyPEM, err := read(searchKeyFile)
+	s.provider, s.ramdisk = keepSearch, ramdisk
+	if m.nexus {
+		s.provider = nexusSearch
+	}
+	s.set(m, client, auth, hosts)
+	switch {
+	case m.nexus && m.namespace == "":
+		tlog.Info.Printf("Loaded TrustedSearch mTLS material from %s (Nexus, no %s so Nexus's default namespace, %d hosts)", ramdisk, searchNamespaceFile, len(hosts))
+	case m.nexus:
+		tlog.Info.Printf("Loaded TrustedSearch mTLS material from %s (Nexus, namespace %q, %d hosts)", ramdisk, m.namespace, len(hosts))
+	default:
+		tlog.Info.Printf("Loaded TrustedSearch mTLS material from %s (keep, %d KMS hosts)", ramdisk, len(hosts))
+	}
+	return nil
+}
+
+func readSearchMaterial(ramdisk string) (searchMaterial, error) {
+	read := func(name string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(ramdisk, name))
+	}
+	nexus, namespace, err := readSearchProvider(read)
 	if err != nil {
-		return fmt.Errorf("reading search client key: %w", err)
+		return searchMaterial{}, err
 	}
-	caPEM, err := read(searchCAFile)
-	if err != nil {
-		return fmt.Errorf("reading search CA: %w", err)
+	m := searchMaterial{nexus: nexus, namespace: namespace}
+	type file struct {
+		name, what string
+		dst        *[]byte
 	}
-	// Fail closed: an empty CA makes NewTLSConfigWithCert set InsecureSkipVerify.
-	if len(bytes.TrimSpace(caPEM)) == 0 {
-		return fmt.Errorf("search CA is empty")
+	files := []file{
+		{searchCertFile, "search client cert", &m.cert},
+		{searchKeyFile, "search client key", &m.key},
+		{searchCAFile, "search CA", &m.ca},
+		{searchHostsFile, "search KMS hosts", &m.hosts},
 	}
-	provider, auth := nexusSearch, namespace
 	if !nexus {
-		token, err := read(searchTokenFile)
-		if err != nil {
-			return fmt.Errorf("reading search tenant token: %w", err)
-		}
-		provider, auth = keepSearch, string(bytes.TrimSpace(token))
+		files = append(files, file{searchTokenFile, "search tenant token", &m.token})
 	}
-	hostsData, err := read(searchHostsFile)
-	if err != nil {
-		return fmt.Errorf("reading search KMS hosts: %w", err)
+	for _, f := range files {
+		data, err := read(f.name)
+		if err != nil {
+			return searchMaterial{}, fmt.Errorf("reading %s: %w", f.what, err)
+		}
+		*f.dst = data
+	}
+	return m, nil
+}
+
+func (m searchMaterial) equal(o searchMaterial) bool {
+	return bytes.Equal(m.cert, o.cert) && bytes.Equal(m.key, o.key) && bytes.Equal(m.ca, o.ca) &&
+		bytes.Equal(m.token, o.token) && bytes.Equal(m.hosts, o.hosts) &&
+		m.nexus == o.nexus && m.namespace == o.namespace
+}
+
+// build returns the client, auth value and hosts m yields. It refuses an empty CA, which would turn off
+// server verification, and an empty keep token, which keep answers with the 403 that suspends a mount.
+func (m searchMaterial) build() (*http.Client, string, []string, error) {
+	if len(bytes.TrimSpace(m.ca)) == 0 {
+		return nil, "", nil, fmt.Errorf("search CA is empty")
+	}
+	auth := m.namespace
+	if !m.nexus {
+		if auth = string(bytes.TrimSpace(m.token)); auth == "" {
+			return nil, "", nil, fmt.Errorf("search tenant token is empty")
+		}
 	}
 	var hosts []string
-	if err := json.Unmarshal(hostsData, &hosts); err != nil {
-		return fmt.Errorf("parsing search KMS hosts: %w", err)
+	if err := json.Unmarshal(m.hosts, &hosts); err != nil {
+		return nil, "", nil, fmt.Errorf("parsing search KMS hosts: %w", err)
 	}
 	if len(hosts) == 0 {
-		return fmt.Errorf("search KMS host list is empty")
+		return nil, "", nil, fmt.Errorf("search KMS host list is empty")
 	}
-	tlsConfig, err := tlsutils.NewTLSConfigWithCert(keyPEM, certPEM, caPEM)
+	tlsConfig, err := tlsutils.NewTLSConfigWithCert(m.key, m.cert, m.ca)
 	if err != nil {
-		return fmt.Errorf("building search TLS config: %w", err)
+		return nil, "", nil, fmt.Errorf("building search TLS config: %w", err)
 	}
-	s.provider, s.auth = provider, auth
-	s.kmsHosts = hosts
-	s.client = &http.Client{
+	client := &http.Client{
 		Timeout: searchHTTPTimeout,
 		Transport: &http.Transport{
 			MaxIdleConns:    1,
@@ -181,15 +233,59 @@ func (s *searchConnector) load(ramdisk string) error {
 			TLSClientConfig: tlsConfig,
 		},
 	}
-	switch {
-	case nexus && namespace == "":
-		tlog.Info.Printf("Loaded TrustedSearch mTLS material from %s (Nexus, no %s so Nexus's default namespace, %d hosts)", ramdisk, searchNamespaceFile, len(hosts))
-	case nexus:
-		tlog.Info.Printf("Loaded TrustedSearch mTLS material from %s (Nexus, namespace %q, %d hosts)", ramdisk, namespace, len(hosts))
-	default:
-		tlog.Info.Printf("Loaded TrustedSearch mTLS material from %s (keep, %d KMS hosts)", ramdisk, len(hosts))
+	return client, auth, hosts, nil
+}
+
+func (s *searchConnector) set(m searchMaterial, client *http.Client, auth string, hosts []string) {
+	s.mu.Lock()
+	old := s.client
+	s.material, s.client, s.auth, s.kmsHosts = m, client, auth, hosts
+	s.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
 	}
+}
+
+// refresh rebuilds the client when lizard has rewritten the ramdisk, as it does on every cert and token
+// renewal. Material that cannot be used, such as a file caught mid-write, keeps the current client.
+func (s *searchConnector) refresh() {
+	if s.ramdisk == "" {
+		return
+	}
+	if err := s.reload(); err != nil {
+		tlog.Warn.Printf("search connector: keeping the loaded credentials: %v", err)
+	}
+}
+
+func (s *searchConnector) reload() error {
+	m, err := readSearchMaterial(s.ramdisk)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	loaded := s.material
+	s.mu.Unlock()
+	switch {
+	case m.equal(loaded):
+		return nil
+	case m.nexus != loaded.nexus || m.namespace != loaded.namespace:
+		return errors.New("the ramdisk now names another key service or namespace, which takes a remount")
+	}
+	client, auth, hosts, err := m.build()
+	if err != nil {
+		return err
+	}
+	s.set(m, client, auth, hosts)
+	tlog.Info.Printf("Reloaded TrustedSearch mTLS material from %s (%d KMS hosts)", s.ramdisk, len(hosts))
 	return nil
+}
+
+// current returns the client, auth value and hosts to call with, after picking up any renewal.
+func (s *searchConnector) current() (*http.Client, string, []string) {
+	s.refresh()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client, s.auth, s.kmsHosts
 }
 
 // readSearchProvider reports whether the ramdisk selects Nexus, and with it any namespace to send. A missing
@@ -296,6 +392,8 @@ func (s *searchConnector) AdoptIdentity(id string) error {
 
 // Close releases idle connections to the KMS.
 func (s *searchConnector) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.client != nil {
 		s.client.CloseIdleConnections()
 	}
@@ -318,7 +416,8 @@ func keepRedirect(body []byte) string {
 // A 401/403 returns at once; anything else, including a 404/501 or a sealed keep node's redirect, tries the
 // next host, and ErrNotImplemented is returned only when every host answered 404/501.
 func (s *searchConnector) post(path string, body, out any) error {
-	if s.client == nil {
+	client, auth, hosts := s.current()
+	if client == nil {
 		return fmt.Errorf("search client not initialized")
 	}
 	buf, err := json.Marshal(body)
@@ -330,18 +429,18 @@ func (s *searchConnector) post(path string, body, out any) error {
 	// instance was rejected does not depend on which host the random order happened to try last.
 	var credErr error
 	notImplemented := 0
-	for _, idx := range rand.Perm(len(s.kmsHosts)) {
-		host := s.kmsHosts[idx]
+	for _, idx := range rand.Perm(len(hosts)) {
+		host := hosts[idx]
 		url := fmt.Sprintf("https://%s%s%s", host, s.provider.port, path)
 		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(buf))
 		if err != nil {
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if s.auth != "" {
-			req.Header.Set(s.provider.authHeader, s.auth)
+		if auth != "" {
+			req.Header.Set(s.provider.authHeader, auth)
 		}
-		resp, err := s.client.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("search %s @ %s: %w", path, host, transportErr(err))
 			if credErr == nil && CredentialsRejected(lastErr) {
@@ -383,7 +482,7 @@ func (s *searchConnector) post(path string, body, out any) error {
 	if credErr != nil {
 		return credErr
 	}
-	if notImplemented == len(s.kmsHosts) {
+	if notImplemented == len(hosts) {
 		return fmt.Errorf("%w: %v", ErrNotImplemented, lastErr)
 	}
 	return lastErr

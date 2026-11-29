@@ -2,6 +2,7 @@ package tkc
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -206,6 +207,121 @@ func TestSearchConnectorSendsTenantToken(t *testing.T) {
 	if token != "tenant-token" {
 		t.Errorf("token header = %q, want the connector's token", token)
 	}
+}
+
+func writeSearchFiles(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// writeSearchRamdisk writes the file set lizard writes, with a fresh self-signed cert for cn.
+func writeSearchRamdisk(t *testing.T, dir, cn, token string) {
+	t.Helper()
+	certPEM, keyPEM := testClientCert(t, cn)
+	writeSearchFiles(t, dir, map[string][]byte{
+		searchCertFile: certPEM, searchKeyFile: keyPEM, searchCAFile: certPEM,
+		searchTokenFile: []byte(token), searchHostsFile: []byte(`["kms-1"]`),
+	})
+}
+
+// wantCredentials checks the cert and auth value (keep's token, or the Nexus namespace) the next call would send.
+func wantCredentials(t *testing.T, s *searchConnector, cn, token string) {
+	t.Helper()
+	client, gotToken, _ := s.current()
+	tlsConfig := client.Transport.(*http.Transport).TLSClientConfig
+	if tlsConfig.InsecureSkipVerify {
+		t.Fatal("the client skips server verification")
+	}
+	leaf, err := x509.ParseCertificate(tlsConfig.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf.Subject.CommonName != cn || gotToken != token {
+		t.Errorf("credentials = (%s, %s), want (%s, %s)", leaf.Subject.CommonName, gotToken, cn, token)
+	}
+}
+
+// A running mount follows lizard's renewals: the next call after lizard rewrites the ramdisk sends the new
+// cert and token, also when the token lands after the cert.
+func TestSearchConnectorReloadsRenewedCredentials(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchRamdisk(t, dir, "first", "token-1")
+	s := &searchConnector{nodeID: "node-1"}
+	if err := s.load(dir); err != nil {
+		t.Fatal(err)
+	}
+	wantCredentials(t, s, "first", "token-1")
+
+	certPEM, keyPEM := testClientCert(t, "second")
+	writeSearchFiles(t, dir, map[string][]byte{searchCertFile: certPEM, searchKeyFile: keyPEM, searchCAFile: certPEM})
+	wantCredentials(t, s, "second", "token-1")
+	writeSearchFiles(t, dir, map[string][]byte{searchTokenFile: []byte("token-2")})
+	wantCredentials(t, s, "second", "token-2")
+}
+
+// Under Nexus a renewed cert is picked up too, without a token, but a new namespace waits for a remount.
+func TestSearchConnectorNexusReload(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchRamdisk(t, dir, "first", "")
+	writeSearchFiles(t, dir, map[string][]byte{
+		searchProviderFile: []byte(searchProviderNexus), searchNamespaceFile: []byte("ns-1"),
+	})
+	s := &searchConnector{nodeID: "node-1"}
+	if err := s.load(dir); err != nil {
+		t.Fatal(err)
+	}
+	wantCredentials(t, s, "first", "ns-1")
+
+	certPEM, keyPEM := testClientCert(t, "second")
+	writeSearchFiles(t, dir, map[string][]byte{searchCertFile: certPEM, searchKeyFile: keyPEM, searchCAFile: certPEM})
+	wantCredentials(t, s, "second", "ns-1")
+	writeSearchFiles(t, dir, map[string][]byte{searchNamespaceFile: []byte("ns-2")})
+	wantCredentials(t, s, "second", "ns-1")
+}
+
+// Material that cannot be used keeps the loaded credentials: a cert caught mid-write without its key, an
+// emptied CA (which would turn off server verification), an emptied token, a switch to Nexus, or a missing
+// ramdisk.
+func TestSearchConnectorKeepsCredentialsOnABadReload(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchRamdisk(t, dir, "first", "token-1")
+	s := &searchConnector{nodeID: "node-1"}
+	if err := s.load(dir); err != nil {
+		t.Fatal(err)
+	}
+	loaded := map[string][]byte{}
+	for _, name := range []string{searchCertFile, searchKeyFile, searchCAFile, searchTokenFile, searchHostsFile} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded[name] = data
+	}
+
+	certPEM, _ := testClientCert(t, "second")
+	for _, c := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"cert without its key", map[string][]byte{searchCertFile: certPEM, searchCAFile: certPEM}},
+		{"empty CA", map[string][]byte{searchCAFile: []byte("\n")}},
+		{"empty token", map[string][]byte{searchTokenFile: nil}},
+		{"truncated hosts", map[string][]byte{searchHostsFile: []byte(`["kms`)}},
+		// Last, since restoring the loaded files leaves the marker in place.
+		{"a switch to Nexus", map[string][]byte{searchProviderFile: []byte(searchProviderNexus)}},
+	} {
+		writeSearchFiles(t, dir, loaded)
+		writeSearchFiles(t, dir, c.files)
+		t.Run(c.name, func(t *testing.T) { wantCredentials(t, s, "first", "token-1") })
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	wantCredentials(t, s, "first", "token-1")
 }
 
 // Generate returns the key service's stamp, and refuses a key that carries none.
