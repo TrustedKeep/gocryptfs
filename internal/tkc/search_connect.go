@@ -60,16 +60,16 @@ type searchConnector struct {
 	identity instanceIdentity
 	ramdisk  string // "" skips refresh, for a connector built without one
 
-	// mu guards the material and what was built from it, which refresh swaps when lizard renews them.
+	// mu guards the config and what was built from it, which refresh swaps when lizard renews them.
 	mu       sync.Mutex
-	material searchMaterial
+	config   searchConfig
 	token    string
 	kmsHosts []string
 	client   *http.Client
 }
 
-// searchMaterial is the ramdisk file set a client is built from.
-type searchMaterial struct {
+// searchConfig is the ramdisk file set lizard writes, which a client is built from.
+type searchConfig struct {
 	cert, key, ca, token, hosts []byte
 }
 
@@ -96,7 +96,7 @@ func newSearchConnector(nodeID string) *searchConnector {
 }
 
 func (s *searchConnector) load(ramdisk string) error {
-	m, err := readSearchMaterial(ramdisk)
+	m, err := readSearchConfig(ramdisk)
 	if err != nil {
 		return err
 	}
@@ -110,8 +110,8 @@ func (s *searchConnector) load(ramdisk string) error {
 	return nil
 }
 
-func readSearchMaterial(ramdisk string) (searchMaterial, error) {
-	var m searchMaterial
+func readSearchConfig(ramdisk string) (searchConfig, error) {
+	var m searchConfig
 	for _, f := range []struct {
 		name, what string
 		dst        *[]byte
@@ -124,21 +124,21 @@ func readSearchMaterial(ramdisk string) (searchMaterial, error) {
 	} {
 		data, err := os.ReadFile(filepath.Join(ramdisk, f.name))
 		if err != nil {
-			return searchMaterial{}, fmt.Errorf("reading %s: %w", f.what, err)
+			return searchConfig{}, fmt.Errorf("reading %s: %w", f.what, err)
 		}
 		*f.dst = data
 	}
 	return m, nil
 }
 
-func (m searchMaterial) equal(o searchMaterial) bool {
+func (m searchConfig) equal(o searchConfig) bool {
 	return bytes.Equal(m.cert, o.cert) && bytes.Equal(m.key, o.key) && bytes.Equal(m.ca, o.ca) &&
 		bytes.Equal(m.token, o.token) && bytes.Equal(m.hosts, o.hosts)
 }
 
 // build returns the client, token and hosts m yields. It refuses an empty CA, which would turn off
 // server verification, and an empty token, which keep answers with the 403 that suspends a mount.
-func (m searchMaterial) build() (*http.Client, string, []string, error) {
+func (m searchConfig) build() (*http.Client, string, []string, error) {
 	if len(bytes.TrimSpace(m.ca)) == 0 {
 		return nil, "", nil, fmt.Errorf("search CA is empty")
 	}
@@ -169,10 +169,10 @@ func (m searchMaterial) build() (*http.Client, string, []string, error) {
 	return client, token, hosts, nil
 }
 
-func (s *searchConnector) set(m searchMaterial, client *http.Client, token string, hosts []string) {
+func (s *searchConnector) set(m searchConfig, client *http.Client, token string, hosts []string) {
 	s.mu.Lock()
 	old := s.client
-	s.material, s.client, s.token, s.kmsHosts = m, client, token, hosts
+	s.config, s.client, s.token, s.kmsHosts = m, client, token, hosts
 	s.mu.Unlock()
 	if old != nil {
 		old.CloseIdleConnections()
@@ -180,15 +180,15 @@ func (s *searchConnector) set(m searchMaterial, client *http.Client, token strin
 }
 
 // refresh rebuilds the client when lizard has rewritten the ramdisk, as it does on every cert and token
-// renewal. Material that cannot be read or built, such as a file caught mid-write, keeps the current client.
+// renewal. A config that cannot be read or built, such as a file caught mid-write, keeps the current client.
 func (s *searchConnector) refresh() {
 	if s.ramdisk == "" {
 		return
 	}
-	m, err := readSearchMaterial(s.ramdisk)
+	m, err := readSearchConfig(s.ramdisk)
 	if err == nil {
 		s.mu.Lock()
-		same := m.equal(s.material)
+		same := m.equal(s.config)
 		s.mu.Unlock()
 		if same {
 			return

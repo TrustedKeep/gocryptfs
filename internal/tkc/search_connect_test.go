@@ -252,7 +252,7 @@ func TestSearchConnectorReloadsRenewedCredentials(t *testing.T) {
 	wantCredentials(t, s, "second", "token-2")
 }
 
-// Material that cannot be used keeps the loaded credentials: a cert caught mid-write without its key, an
+// A config that cannot be used keeps the loaded credentials: a cert caught mid-write without its key, an
 // emptied CA (which would turn off server verification), an emptied token, or a missing ramdisk.
 func TestSearchConnectorKeepsCredentialsOnABadReload(t *testing.T) {
 	dir := t.TempDir()
