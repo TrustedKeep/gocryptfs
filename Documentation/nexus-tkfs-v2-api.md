@@ -35,7 +35,7 @@ Nexus serves the routes on its search listener (the `[search]` port), at the roo
 1. The client presents its mTLS cert, verified against Nexus's client-CA bundle. The Nexus user `lower(cert CN)` must exist; if not, the answer is 401.
 2. The namespace comes from the `Namespace` header, or is `default` without one. It must exist and must not be `tkc_internal`.
 3. The subject must be in `[search].systemsubjects`, and `lower(peer CN)` must equal the subject.
-4. The DN is `tcutils.SanitizeDN(tcutils.CertificatesToClientDN(r.TLS))`. A Blocklist match on `(DN, NodeID, KekID)` gets 403. The Blocklist is the only part of the policy that is enforced.
+4. The DN is the verified client cert's, `tcutils.SanitizeDN(tcutils.CertificateNameToDN(leaf.Subject, ";"))` with `leaf` = `r.TLS.VerifiedChains[0][0]`. A Blocklist match on `(DN, NodeID, KekID)` gets 403. The Blocklist is the only part of the policy that is enforced.
 
 A failure in step 2 or 3 gets 403.
 
