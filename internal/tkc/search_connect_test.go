@@ -269,6 +269,7 @@ func TestSearchConnectorNexusReload(t *testing.T) {
 	writeSearchRamdisk(t, dir, "first", "")
 	writeSearchFiles(t, dir, map[string][]byte{
 		searchProviderFile: []byte(searchProviderNexus), searchNamespaceFile: []byte("ns-1"),
+		searchHostsFile: []byte(`["nexus-1:9082"]`),
 	})
 	s := &searchConnector{nodeID: "node-1"}
 	if err := s.load(dir); err != nil {
@@ -447,6 +448,13 @@ func TestSearchConnectorLoadProvider(t *testing.T) {
 	}
 	if bare.provider != nexusSearch || bare.auth != "" {
 		t.Errorf("nexus without a namespace loaded provider=%s auth=%q", bare.provider.name, bare.auth)
+	}
+	for _, hosts := range []string{`["nexus-1"]`, `["nexus-1:9082", "nexus-2:"]`} {
+		if err := (&searchConnector{}).load(writeRamdisk(t, map[string]string{
+			searchProviderFile: searchProviderNexus, searchHostsFile: hosts,
+		})); err == nil {
+			t.Errorf("nexus hosts %s: a host without a port must fail", hosts)
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ TrustedSearch writes these files to its ramdisk. gocryptfs reads them at mount a
 | file | keep mode (unchanged) | Nexus mode |
 |---|---|---|
 | `gw.provider` | absent, or any value other than `nexus` | `nexus`, whitespace-trimmed |
-| `gw.hosts.json` | `["host"]`; the client appends `:7070` | `["host:port"]`, used as given, e.g. `nexus:9082` |
+| `gw.hosts.json` | `["host"]`; the client appends `:7070` | `["host:port"]`, used as given, e.g. `nexus:9082`; a host without a port is fatal |
 | `gw.cert.pem`, `gw.key.pem`, `gw.ca.pem` | mTLS; an empty CA is fatal | same |
 | `gw.token` | sent as `X-TrustedKMS-Token` | not read, not sent |
 | `gw.namespace` | not read | optional; when non-empty, sent as the `Namespace` header |
