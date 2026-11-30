@@ -1,10 +1,10 @@
 # Nexus TKFS data-key API, v1
 
-What a TKFS v2 `-search` mount expects from Nexus when lizard's ramdisk selects it. The client is gocryptfs `internal/tkc/search_connect.go`. The wire types are tkutils/v2 `model` at dc83a59, used unchanged.
+What a TKFS v2 `-search` mount expects from Nexus when TrustedSearch's ramdisk selects it. The client is gocryptfs `internal/tkc/search_connect.go`. The wire types are tkutils/v2 `model` at dc83a59, used unchanged.
 
 ## Selecting Nexus
 
-lizard writes these files to the TrustedSearch ramdisk. gocryptfs reads them once, at mount.
+TrustedSearch writes these files to its ramdisk. gocryptfs reads them at mount and again before each call, so it follows TrustedSearch's renewals; a change of provider or namespace takes a remount.
 
 | file | keep mode (unchanged) | Nexus mode |
 |---|---|---|
@@ -14,7 +14,7 @@ lizard writes these files to the TrustedSearch ramdisk. gocryptfs reads them onc
 | `gw.token` | sent as `X-TrustedKMS-Token` | not read, not sent |
 | `gw.namespace` | not read | optional; when non-empty, sent as the `Namespace` header |
 
-If `gw.provider`, or in Nexus mode `gw.namespace`, exists but cannot be read, the mount fails before it contacts anything. Without a namespace the client sends no header and Nexus uses its `default` namespace, as v1 did. lizard writes its configured namespace there from the release that adds it; older lizards write none.
+If `gw.provider`, or in Nexus mode `gw.namespace`, exists but cannot be read, the mount fails before it contacts anything. Without a namespace the client sends no header and Nexus uses its `default` namespace, as v1 did. TrustedSearch writes its configured namespace there from the release that adds it; older TrustedSearch releases write none.
 
 - **keep:** `POST https://<host>:7070/keepsvc/tenantdatakey/<op>`
 - **Nexus:** `POST https://<host:port>/tkfsdatakey/<op>`
@@ -28,7 +28,7 @@ Nexus serves the routes on its search listener (the `[search]` port), at the roo
 - Each route takes a POST with an `application/json` body and answers 200 with JSON on success.
 - The shapes are `TKFSDataKeyGenerateRequest/Response`, `TKFSDataKeyUnwrapRequest/Response` and `TKFSHeartbeatRequest/Response`. `[]byte` travels as base64 and `time.Time` as RFC 3339.
 - A body larger than 64 KiB gets 400.
-- Any other `/tkfsdatakey/*` path gets 404, so it is never proxied to lizard.
+- Any other `/tkfsdatakey/*` path gets 404, so it is never proxied to TrustedSearch.
 
 **Auth, on every route:**
 
@@ -92,5 +92,5 @@ The status mapping is the same as in keep mode, and unit tests in `search_connec
 
 - **The namespace is only soft-bound.** It is whatever the client sends, checked only for existence, so any system-subject cert can reach any namespace. A wrong or missing `gw.namespace` silently mints the KEK in that namespace, or in `default`.
 - **Deleting the Nexus user revokes slowly.** It produces 401s, so the mount suspends only after three missed heartbeats. Removing the subject from `systemsubjects` produces 403 and suspends it at once.
-- **A filesystem stays with the service and namespace that minted its KEK.** Nothing in the filesystem records them, so after lizard's namespace changes or the host moves between keep and Nexus, every unwrap finds no KEK (503) and each restart exits 36 (`KeyServiceUnreachable`). A running mount keeps the service and namespace it mounted with until it restarts.
-- **Older Nexus builds** send `/tkfsdatakey/*` to the lizard proxy. Whatever comes back, the mount is refused before it serves.
+- **A filesystem stays with the service and namespace that minted its KEK.** Nothing in the filesystem records them, so after TrustedSearch's namespace changes or the host moves between keep and Nexus, every unwrap finds no KEK (503) and each restart exits 36 (`KeyServiceUnreachable`). A running mount keeps the service and namespace it mounted with until it restarts.
+- **Older Nexus builds** send `/tkfsdatakey/*` to the TrustedSearch proxy. Whatever comes back, the mount is refused before it serves.

@@ -218,7 +218,7 @@ func writeSearchFiles(t *testing.T, dir string, files map[string][]byte) {
 	}
 }
 
-// writeSearchRamdisk writes the file set lizard writes, with a fresh self-signed cert for cn.
+// writeSearchRamdisk writes the file set TrustedSearch writes, with a fresh self-signed cert for cn.
 func writeSearchRamdisk(t *testing.T, dir, cn, token string) {
 	t.Helper()
 	certPEM, keyPEM := testClientCert(t, cn)
@@ -245,8 +245,8 @@ func wantCredentials(t *testing.T, s *searchConnector, cn, token string) {
 	}
 }
 
-// A running mount follows lizard's renewals: the next call after lizard rewrites the ramdisk sends the new
-// cert and token, also when the token lands after the cert.
+// A running mount follows TrustedSearch's renewals: the next call after TrustedSearch rewrites the ramdisk sends the
+// new cert and token, also when the token lands after the cert.
 func TestSearchConnectorReloadsRenewedCredentials(t *testing.T) {
 	dir := t.TempDir()
 	writeSearchRamdisk(t, dir, "first", "token-1")

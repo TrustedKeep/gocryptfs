@@ -30,7 +30,7 @@ var (
 	_ Heartbeater      = (*searchConnector)(nil)
 )
 
-// TrustedSearch ramdisk file names. lizard's connector writes these to a tmpfs before launching
+// TrustedSearch ramdisk file names. TrustedSearch's connector writes these to a tmpfs before launching
 // gocryptfs; the search connector reads them here.
 const (
 	searchRamdiskDefault = "/usr/local/trustedsearch/ramdisk"
@@ -100,7 +100,7 @@ type searchConnector struct {
 	provider searchProvider
 	ramdisk  string // "" skips refresh, for a connector built without one
 
-	// mu guards the config and what was built from it, which refresh swaps when lizard renews them.
+	// mu guards the config and what was built from it, which refresh swaps when TrustedSearch renews them.
 	mu     sync.Mutex
 	config searchConfig
 	// auth is sent in provider.authHeader on every call unless empty, as it is for Nexus without a namespace.
@@ -109,14 +109,15 @@ type searchConnector struct {
 	client   *http.Client
 }
 
-// searchConfig is the ramdisk file set lizard writes, which a client is built from; the token is read only for keep.
+// searchConfig is the ramdisk file set TrustedSearch writes, which a client is built from; the token is read only
+// for keep.
 type searchConfig struct {
 	cert, key, ca, token, hosts []byte
 	nexus                       bool
 	namespace                   string
 }
 
-// newSearchConnector loads the ramdisk-provisioned material and builds the mTLS client. lizard
+// newSearchConnector loads the ramdisk-provisioned material and builds the mTLS client. TrustedSearch
 // writes the ramdisk before launching gocryptfs, so a missing or unusable file set at mount is fatal.
 func newSearchConnector(nodeID string) *searchConnector {
 	if nodeID == "" {
@@ -246,7 +247,7 @@ func (s *searchConnector) set(m searchConfig, client *http.Client, auth string, 
 	}
 }
 
-// refresh rebuilds the client when lizard has rewritten the ramdisk, as it does on every cert and token
+// refresh rebuilds the client when TrustedSearch has rewritten the ramdisk, as it does on every cert and token
 // renewal. A config that cannot be used, such as a file caught mid-write, keeps the current client.
 func (s *searchConnector) refresh() {
 	if s.ramdisk == "" {
