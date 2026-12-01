@@ -49,27 +49,21 @@ make_certs() {
 # build_nexus builds crypt's root package in a Go container, from the host module cache so it needs no
 # private-module credentials. pg_query_go, through ztsql, is cgo.
 build_nexus() {
-  local go_image dist="${CRYPT_DIR}/aui/dist" made=""
+  local go_image overlay=()
   go_image="golang:$(grep -Eo -m1 '^go +[0-9]+[.][0-9]+([.][0-9]+)?' "${CRYPT_DIR}/go.mod" | awk '{print $2}')"
   say "building Nexus $(cd "${CRYPT_DIR}" && git rev-parse --short HEAD) in ${go_image}"
   (cd "${CRYPT_DIR}" && run go mod download)
-  # The admin UI is embedded and gitignored; an empty page stands in for it.
-  if ! compgen -G "${dist}/admin-ui/browser/*" >/dev/null; then
-    [ -d "${dist}" ] && made="${dist}/admin-ui/browser/index.html" || made="${dist}"
-    mkdir -p "${dist}/admin-ui/browser" && touch "${dist}/admin-ui/browser/index.html"
-    trap "rm -rf '${made}'" EXIT
-    trap 'exit 130' INT TERM
-  fi
   mkdir -p "${STATE}/nexus-bin"
-  local status=0
-  run docker run --rm -v "${CRYPT_DIR}:/src/crypt:ro" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" \
-    -v tkfs-search-gobuild:/root/.cache/go-build -v "${STATE}/nexus-bin:/out" \
-    -w /src/crypt -e GOPROXY=off -e GOFLAGS=-mod=readonly "${go_image}" go build -buildvcs=false -trimpath -o /out/nexus . || status=$?
-  if [ -n "${made}" ]; then
-    rm -rf "${made}"
-    trap - EXIT INT TERM
+  # The admin UI is embedded and gitignored; without a built one, the build overlays an empty page in its place.
+  if ! compgen -G "${CRYPT_DIR}/aui/dist/admin-ui/browser/*" >/dev/null; then
+    : >"${STATE}/nexus-bin/index.html"
+    echo '{"Replace": {"/src/crypt/aui/dist/admin-ui/browser/index.html": "/out/index.html"}}' >"${STATE}/nexus-bin/overlay.json"
+    overlay=(-overlay /out/overlay.json)
   fi
-  [ "${status}" -eq 0 ] || die "the Nexus build failed"
+  run docker run --rm -v "${CRYPT_DIR}:/src/crypt:ro" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" \
+    -v tkfs-search-gobuild:/root/.cache/go-build -v "${STATE}/nexus-bin:/out" -w /src/crypt -e GOPROXY=off \
+    -e GOFLAGS=-mod=readonly "${go_image}" go build -buildvcs=false -trimpath ${overlay[@]+"${overlay[@]}"} -o /out/nexus . ||
+    die "the Nexus build failed"
   echo "${go_image}" >"${STATE}/go-image"
 }
 

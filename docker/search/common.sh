@@ -74,7 +74,7 @@ build_clients() {
   esac
   mkdir -p "${STATE}/bin"
   say "building gocryptfs $(cd "${GOCRYPTFS_DIR}" && git rev-parse --short HEAD) and search $(cd "${SEARCH_DIR}" && git rev-parse --short HEAD) for linux/${arch}"
-  (cd "${GOCRYPTFS_DIR}" && run env CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -o "${STATE}/bin/gocryptfs" .)
+  (cd "${GOCRYPTFS_DIR}" && run env CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" GOFIPS140=v1.0.0 go build -trimpath -o "${STATE}/bin/gocryptfs" .)
   (cd "${SEARCH_DIR}" && run env CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" GOFIPS140=v1.0.0 go build -trimpath -o "${STATE}/bin/tksearch" .)
   build_trogdor "${arch}"
 }

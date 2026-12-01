@@ -41,8 +41,8 @@ https://localhost:19001 (`NEXUS_ADMIN_PORT`), with the admin password in `/nexus
 `tkfs-nexus`.
 
 Nexus builds in a `golang` container from your module cache. The first build compiles cgo and takes a few minutes;
-later ones take seconds. While it runs, crypt's gitignored `aui/dist/admin-ui/browser/` gets an empty page if it has
-none, which is removed afterwards.
+later ones take seconds. When crypt has no built admin UI, the build overlays an empty page in its place, so nothing is
+written to the crypt checkout.
 
 Rerun `up` after a code change. It keeps Nexus's data, so KEKs survive, and gives search a fresh container. Nexus's
 evaluation licence runs 30 days from the first `up`; after that a restarted Nexus stops serving Search, so run
