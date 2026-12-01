@@ -53,7 +53,7 @@ flowchart LR
   op --> adm -- "proxy" --> state
 ```
 
-Besides the mTLS check against the trusted CA set, gatehouse decides instance binding, including refusing `-sharedstorage`, when `TKFSRequireBinding` is on. It also keeps TKFS KEK calls off S2S: it never relays one to a peer and refuses one a peer relays. A `-search` mount (not drawn) calls keep directly on :7070 with a tenant token, skipping the gateway and the ACL; the blocklist still applies, and keep refuses a paired instance there.
+Besides the mTLS check against the trusted CA set, gatehouse decides instance binding, including refusing `-sharedstorage`, when `TKFSRequireBinding` is on. It also keeps TKFS KEK calls off S2S: it never relays one to a peer and refuses one a peer relays. A `-search` mount (not drawn) calls keep directly on :7070 with a tenant token, skipping the gateway and the ACL; only the blocklist applies there.
 
 ## Phases
 
@@ -120,11 +120,11 @@ Every retained entry must unwrap, or the mount fails before serving anything: a 
 
 ## Data-key service and authorization
 
-A call succeeds when three things hold: its client CA is trusted, its DN is in the ACL, and nothing in the blocklist names it. Binding adds a fourth on gateways that require it, and the `-search` route refuses paired instances.
+A call succeeds when three things hold: its client CA is trusted, its DN is in the ACL, and nothing in the blocklist names it. Binding adds a fourth on gateways that require it. On the `-search` route only the blocklist applies.
 
 - **Listener.** gatehouse serves `generate`, `unwrap` and `heartbeat` on a dedicated mTLS port, 7083 by default (`TKFSDataKeyPort`). Its client-CA pool is the operator's trusted CA set, not the tenant PKI; keep refuses an upload holding any non-CA certificate. A supervisor starts the listener within seconds of the first CA reaching the gateway, reloads it when a CA is added, and rebuilds it, dropping open connections, when one is removed. It never loads an empty bundle, which would fail open: an empty set stops the listener once a keep read at least 30 seconds later confirms it.
 - **keep decides.** gatehouse forwards to keep, where `tcv.TKFSPermissionCheck` checks the ACL and blocklist on every call. TKFS calls use `ServiceTKFS`, which skips keep's MCSE collection check and resolves KEKs only in TKFS's own namespace.
-- **`-search` route.** TrustedSearch mounts call keep directly at `/keepsvc/tenantdatakey/*` on :7070 with a tenant token. keep skips the ACL there but applies the blocklist and refuses paired instances. The route is passed in by the handler, never read from the wire. The mount re-reads lizard's ramdisk before each call, so it follows lizard's cert and token renewals; a file set it cannot use, such as one caught mid-write, keeps the previous credentials.
+- **`-search` route.** TrustedSearch mounts call keep directly at `/keepsvc/tenantdatakey/*` on :7070 with a tenant token. keep skips the ACL there and applies only the blocklist. Its KEKs live apart from the gateway route's, so neither route can reach the other's. The route is passed in by the handler, never read from the wire. The mount re-reads TrustedSearch's ramdisk before each call, so it follows TrustedSearch's cert and token renewals; a file set it cannot use, such as one caught mid-write, keeps the previous credentials.
 - **Hard and soft blocks.** The DN comes from the verified certificate, so a DN block is hard. A KekID block is hard for key access, because unwrap only works under the KEK that id names; it is soft only on heartbeats. NodeID is self-asserted, so a NodeID block only stops a cooperative instance.
 
 ```mermaid
@@ -144,7 +144,7 @@ flowchart TD
 
 The gateway answers 502 when it cannot make the binding check (no usable identity cert, a failed pairing read, or a pairing that names no machine), cannot save a new pairing, or keep fails a heartbeat other than by refusing it. The client counts a 502 as an outage, not a refusal.
 
-keep stores TKFS state per tenant under `tkfs`, in six objects:
+keep stores TKFS state per tenant under `tkfs`, in seven objects:
 
 | keep path | Type | Holds | Read by |
 |---|---|---|---|
@@ -152,8 +152,9 @@ keep stores TKFS state per tenant under `tkfs`, in six objects:
 | `tkfs/p` | `TKFSPolicy` | ACL (a set of DNs), blocklist, identity certs | keep on every call; gateways fetch only the identity certs |
 | `tkfs/i/<kekID>/<id>` | `TKFSInstance` | Registry record of one DN, NodeID and machine: key index, last mount and unmount reports, host and whether it verified, route | Written when the instance first appears, mounts, unmounts, changes key or changes whether its machine verifies; another machine is another instance; read by a rekey request for `PastIdx`; shown in the admin UI |
 | `tkfs/r/<kekID>/<id>` | `TKFSRekeyDirective` | Pending rekey for one instance: `PastIdx`, `RequestedAt` | Each heartbeat of that instance |
-| `tkfs/b/<kekID>` | `TKFSBinding` | The machine an instance is paired with | Gateways requiring binding; keep on the `-search` route |
+| `tkfs/b/<kekID>` | `TKFSBinding` | The machine an instance is paired with | Gateways requiring binding |
 | `tkfs/k/<kekID>` | `TenantKek` | The instance's KEK, kept apart from MCSE's `kek/key` so neither service can name the other's | Every generate and unwrap; each heartbeat checks it exists |
+| `tkfs/s/<kekID>` | `TenantKek` | A `-search` instance's KEK, kept apart from the gateway route's | The `-search` route's generate, unwrap and heartbeat |
 
 The CA set is kept apart from the policy so that a policy which fails to decode cannot tear down the listener. It still fails every heartbeat in the tenant as an outage (keep 500, gateway 502), because keep reads the policy on each one, so every mount is suspended after three beats, and a new mount fails at unwrap, which reads it too. No admin route can rewrite an undecodable policy.
 
@@ -303,7 +304,7 @@ sequenceDiagram
 
 ## Instance binding
 
-A gateway that requires binding pairs each instance with the first EC2 machine to mint or unwrap through it, then refuses calls from any other machine; keep also refuses a paired instance on the `-search` route. A stolen client certificate plus a copied cipherdir therefore stops working elsewhere.
+A gateway that requires binding pairs each instance with the first EC2 machine to mint or unwrap through it, then refuses calls from any other machine. A stolen client certificate plus a copied cipherdir therefore stops working elsewhere.
 
 - **Proof.** EC2's IMDS `rsa2048` signature: PKCS#7, RSA-2048 over SHA-256, which verifies under `fips140=only`. The client fetches it once per mount and sends it on generate, unwrap and heartbeat.
 - **Verification.** gatehouse verifies offline against identity certs an admin uploads, one per AWS region. None are built in, and a cert embedded in the proof is never trusted.
@@ -329,7 +330,7 @@ What it does not close:
 - **A modified client can mount elsewhere.** Replay on another machine also needs a valid client cert and key plus the filesystem's key ring. With those, a modified client can mount there.
 - **Pairing is trust on first use.** An instance is bound to the first machine that mints or unwraps its key through a gateway that requires binding, and nothing checks that this is the intended machine. Forgetting any of its instances, or unbinding, removes the binding, and the next machine to unwrap becomes the bound one.
 
-`-search` mounts send no proof, are never paired, and cannot use a paired instance's KEK. `-mock-aws`, set at `-init`, proves one fixed fake machine (`i-00000000000000000` in `us-east-1`) for dev stacks, which verifies once the kit's `aws_mock_identity.crt` is uploaded.
+`-search` mounts send no proof and are never paired. They cannot reach any gateway instance's KEK, since the `-search` route has its own. `-mock-aws`, set at `-init`, proves one fixed fake machine (`i-00000000000000000` in `us-east-1`) for dev stacks, which verifies once the kit's `aws_mock_identity.crt` is uploaded.
 
 ## Admin UI
 
@@ -350,7 +351,7 @@ The KEK model makes a stolen cipherdir useless without the key service and gives
 
 | Limit | Detail | What narrows it |
 |---|---|---|
-| `KR` is a bearer capability within a tenant | Unwrap selects the KEK by the `KeyID` in `KR` and checks only that the caller's DN is allowed and not blocked (on `-search`, only the blocklist, and that the instance is unpaired), so any authorized client holding another filesystem's `KR` can unwrap it | Binding, for paired instances: `-search` refuses them and a gateway requiring binding refuses other machines; separate tenants |
+| `KR` is a bearer capability within a tenant | Unwrap selects the KEK by the `KeyID` in `KR` and checks only that the caller's DN is allowed and not blocked (on `-search`, only the blocklist), so any authorized client holding another filesystem's `KR` can unwrap it | The routes' separate KEKs: `-search` finds only KEKs under `tkfs/s/`, so a gateway `KR` never unwraps there, paired or not. Binding, for paired instances: a gateway requiring binding refuses other machines. Separate tenants |
 | NodeID is self-asserted | A NodeID block is soft. DN and KekID blocks refuse key release, but no block stops a running mount that ignores the refusal | Block the DN or KekID, remove the DN from the ACL, or remove its CA |
 | Outage suspends the fleet | An outage spanning three heartbeats (10 to 15 minutes) suspends every mount that uses the failed service: gateway mounts for a gateway outage, all of them for keep. So does a stored policy that fails to decode, and no admin route can repair one | Accepted trade for bounded revocation. The mounts stay up and resume within an interval of the outage ending |
 | Removing the last trusted CA | The listener stops once keep confirms the empty set, at least 30 seconds after the gateway first sees it. Gateway mounts in the tenant are then suspended after three failed heartbeats, and resume once a CA is back | The UI warns and asks to confirm before removing the last CA |
@@ -376,8 +377,8 @@ Start in gocryptfs `mount.go` and follow the key from `KR` to the cipher cores; 
 | gocryptfs | `internal/contentenc/content.go` (`encryptBlock`), `internal/fusefrontend/file.go` (`doWrite`), `internal/ctlsocksrv/ctlsock_serve.go`, `internal/exitcodes/exitcodes.go` | Every write seals under the write key; over a block the mount cannot read, a full-block write re-seals it and a partial one is EIO, not a panic; ctlsock `Rotate`; exit codes 31 to 36 |
 | gocryptfs | `internal/tkc/`: `gateway.go`, `gwconnect.go`, `search_connect.go`, `machine.go`, `mock_gwconnect.go` | Transit unwrap; mapping of 403, 409, 401, TLS certificate alerts and 404/501 to the errors that pick the exit code; identity proof fetch |
 | tkutils | `model/`: `tkfsdatakey.go`, `transit.go`, `tkfspolicy.go`, `tkfsidentity.go`, `tkfscontrol.go`, `tkfsinstance.go`; `awsidentity/`; `tcutils/restartable_http.go` | Wire types; RSA-OAEP transit and `ValidateTransportKey`; blocklist matching; the rekey rule (`OutstandingFor`); PKCS#7 verify and its 8 KiB cap; listener cert-refresh retries |
-| keep | `tcv/tkfs.go`, `tcv/object_keywrap.go`, `tenants/tenant_mgr_tkfs*.go` (`TKFSKekWrap`, `TKFSKekUnwrap`), `tenant_mgr_keywrap.go`, `tenant_mgr_paths.go` | The single `TKFSPermissionCheck`; one KEK per instance, resolved by id only under `tkfs/k/`, never in MCSE's `kek/key` |
-| keep | `web/tkfspolicy.go`, `tkfscas.go`, `tkfsinstance.go`, `tkfsbinding.go`, `tenantdatakey.go` | Admin routes and their audit records; heartbeat upsert and rekey directive; `-search` route keeps the blocklist and refuses paired instances |
+| keep | `tcv/tkfs.go`, `tcv/object_keywrap.go`, `tenants/tenant_mgr_tkfs*.go` (`TKFSKekWrap`, `TKFSKekUnwrap`), `tenant_mgr_keywrap.go`, `tenant_mgr_paths.go` | The single `TKFSPermissionCheck`; one KEK per instance, resolved by id only under its route's path (`tkfs/k/` for the gateway, `tkfs/s/` for `-search`), never in MCSE's `kek/key` |
+| keep | `web/tkfspolicy.go`, `tkfscas.go`, `tkfsinstance.go`, `tkfsbinding.go`, `tenantdatakey.go` | Admin routes and their audit records; heartbeat upsert and rekey directive; `-search` route applies only the blocklist |
 | gatehouse | `management/tkfsdatakey.go`, `tkfsbinding.go`, `tkfsinstance.go`, `tkfsrekey.go`, `tkfsdatakey_admin.go`, `ctx/tkfscas.go`, `ctx/tkfsidentitycerts.go`, `oec/oec.go`, `oec/s2s_object_proxy.go` | Listener supervisor; binding check order; key zeroized on every error path; TKFS KEK calls never cross S2S |
 | gatehouse | `cobblestone/src/app/tkfs/` | The four admin tabs |
 
