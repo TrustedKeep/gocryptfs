@@ -37,7 +37,7 @@ Nexus serves the routes on its search listener (the `[search]` port), at the roo
 3. The subject must be in `[search].systemsubjects`, and `lower(peer CN)` must equal the subject.
 4. The DN is the verified client cert's, `tcutils.SanitizeDN(tcutils.CertificateNameToDN(leaf.Subject, ";"))` with `leaf` = `r.TLS.VerifiedChains[0][0]`. A Blocklist match on `(DN, NodeID, KekID)` gets 403. The Blocklist is the only part of the policy that is enforced.
 
-A failure in step 2 or 3 gets 403.
+A failure in step 2 or 3 gets 403, except that a namespace Nexus cannot read gets 503, which the client treats as an outage rather than a refusal.
 
 **generate:** answers 400 if `NodeID` or `TransportPubKey` is empty (the request's `Validate`). `Identity` and `SharedStorage` are ignored.
 

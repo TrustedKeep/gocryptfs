@@ -92,7 +92,8 @@ var (
 const searchHTTPTimeout = 10 * time.Second
 
 // searchConnector is the -search client of the KEK data-key API, served by keep or, when the ramdisk's
-// gw.provider says so, by Nexus. keep shares its KEKs with the gateway route; Nexus keeps its own per namespace.
+// gw.provider says so, by Nexus. keep keeps -search KEKs apart from the gateway route's, and Nexus keeps them per
+// namespace.
 type searchConnector struct {
 	nodeID   string
 	identity instanceIdentity
