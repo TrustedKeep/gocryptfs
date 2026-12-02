@@ -134,13 +134,6 @@ See the [Quickstart](https://nuetzlich.net/gocryptfs/quickstart/) page for more 
 
 The [MANPAGE.md](Documentation/MANPAGE.md) describes all available command-line options.
 
-Use: Reverse Mode
------------------
-
-    $ mkdir cipher plain
-    $ ./gocryptfs -reverse -init plain
-    $ ./gocryptfs -reverse plain cipher
-
 Graphical Interface
 -------------------
 
@@ -162,7 +155,7 @@ Storage Overhead
 
 * Empty files take 0 bytes on disk
 * 18 byte file header for non-empty files (2 bytes version, 16 bytes random file id)
-* 32 bytes of storage overhead per 4kB block (16 byte nonce, 16 bytes auth tag)
+* 30 bytes of storage overhead per 4kB block (2 byte key-ring index, 12 byte nonce, 16 bytes auth tag)
 
 [file-format.md](Documentation/file-format.md) contains a more detailed description.
 

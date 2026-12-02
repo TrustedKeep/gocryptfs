@@ -11,6 +11,7 @@ package tkc
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,9 +37,10 @@ type TKFSDataKey struct {
 	CreatedAt time.Time
 }
 
-// instanceIdentity is a connector's TKFS identity, the id of the KEK that wraps this filesystem's data
-// keys, set by AdoptIdentity once the key ring names it. Guarded because the heartbeat goroutine reads
-// it while a ctlsock-driven rotation can be inside generate.
+// instanceIdentity is a connector's TKFS identity: the id of the KEK that wraps this filesystem's data
+// keys. It is empty on a cipherdir that has never mounted, and is established either by the generate
+// that mints that KEK or by the key ring a later mount reads it back from. Guarded because the
+// heartbeat goroutine reads it while a ctlsock-driven rotation can be inside generate.
 type instanceIdentity struct {
 	mu sync.RWMutex
 	id string
@@ -50,8 +52,9 @@ func (i *instanceIdentity) get() string {
 	return i.id
 }
 
-// adopt records the identity read from the key ring. A different id from the one held is an error
-// rather than a silently kept first value.
+// adopt records an identity learned from a mint or from the key ring. Adopting the same id again is
+// how a rotation looks; a different one means the key service answered under a KEK this filesystem
+// does not use, which is an error rather than a silently kept first value.
 func (i *instanceIdentity) adopt(id string) error {
 	if id == "" {
 		return nil
@@ -68,20 +71,9 @@ func (i *instanceIdentity) adopt(id string) error {
 	return nil
 }
 
-// check confirms a generate answered under the KEK this filesystem uses. A mint has nothing to compare
-// yet, and its caller adopts the minted id only after winning the ring's first entry.
-func (i *instanceIdentity) check(id string) error {
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	if i.id != "" && i.id != id {
-		return fmt.Errorf("this filesystem's identity is KEK %q, but %q was offered", i.id, id)
-	}
-	return nil
-}
-
 // DataKeyConnector is the client side of the KEK data-key API. Both the default gateway
-// connector (mTLS to TrustedGateway) and the -search connector (mTLS + tenant token to the
-// TrustedSearch KMS) implement it; they differ only in endpoint, auth, and cert source. It is
+// connector (mTLS to TrustedGateway) and the -search connector (mTLS to keep with a tenant token,
+// or to Nexus) implement it; they differ only in endpoint, auth, and cert source. It is
 // the sole key provider in the KEK model, replacing the envelope-model KMS connector.
 type DataKeyConnector interface {
 	// GenerateTKFSDataKey mints a fresh data key wrapped by the gateway KEK. Rotation is
@@ -92,7 +84,8 @@ type DataKeyConnector interface {
 	// AdoptIdentity tells the connector this filesystem's identity, read back from its key ring.
 	// A non-empty id that contradicts one already held is an error.
 	AdoptIdentity(id string) error
-	// Close releases the connector's network connections. Called from the unmount teardown.
+	// Close releases the connector's resources: network connections for the real
+	// connectors, the bbolt handle for the mock. Called from the unmount teardown.
 	Close() error
 }
 
@@ -100,9 +93,12 @@ type DataKeyConnector interface {
 // connectors implement it; the mock has no route to beat to.
 type Heartbeater interface {
 	// Heartbeat reports this instance as alive and writing under key-ring index keyIdx, whose key the
-	// key service created at keyCreatedAt. Together they are what satisfy a rekey it asked for.
-	Heartbeat(keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error)
+	// key service created at keyCreatedAt, along with event. The key fields are what satisfy a rekey.
+	Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error)
 }
+
+// MaxConns is how many calls a connector has open to its key service at once.
+const MaxConns = 4
 
 // ErrDenied wraps every HTTP 403 from the gateway: the DN left the ACL, a blocklist entry names this
 // instance, or the call failed instance binding. It is a decision rather than an outage, so the caller
@@ -119,3 +115,48 @@ var ErrSharedStorageRefused = fmt.Errorf("%w: it requires instance binding, whic
 // instance — a build that predates a route still serves the ones it has — so it is neither a refusal
 // nor an outage.
 var ErrNotImplemented = errors.New("the key service does not implement this route")
+
+// ErrUnauthenticated wraps an HTTP 401: the key service did not accept this instance's credentials,
+// as when no Nexus user matches a search mount's cert.
+var ErrUnauthenticated = errors.New("the key service did not accept this instance's credentials")
+
+// certRejectionAlerts are the TLS alerts a server sends when it will not accept the client
+// certificate. Go reports a peer's alert only as text ("remote error: tls: ..."), with no type to
+// match on.
+var certRejectionAlerts = []string{
+	"remote error: tls: bad certificate",
+	// Also matches "unknown certificate authority". certificate_unknown and unsupported_certificate are
+	// what OpenSSL-, BoringSSL- and Java-based TLS terminators send for a rejected client certificate.
+	"remote error: tls: unknown certificate",
+	"remote error: tls: unsupported certificate",
+	"remote error: tls: certificate required",
+	"remote error: tls: revoked certificate",
+	"remote error: tls: expired certificate",
+	"remote error: tls: access denied",
+}
+
+// ErrCertRejected wraps a transport error that was a TLS alert refusing this instance's client
+// certificate. Connectors tag it where the request failed (see transportErr), so text in a response
+// body, such as a proxy repeating its own upstream TLS failure in a 5xx, is never mistaken for one.
+var ErrCertRejected = errors.New("the key service refused this instance's client certificate")
+
+// transportErr wraps a failed request's transport error, tagging it ErrCertRejected when it is a TLS
+// alert refusing the client certificate.
+func transportErr(err error) error {
+	msg := err.Error()
+	for _, alert := range certRejectionAlerts {
+		if strings.Contains(msg, alert) {
+			return fmt.Errorf("%w: %w", ErrCertRejected, err)
+		}
+	}
+	return err
+}
+
+// CredentialsRejected reports whether err shows the key service rejecting this instance's
+// credentials, as opposed to being unreachable: a 401, or a TLS alert refusing the client
+// certificate, which is what removing the instance's CA from the gateway's trust set produces. A
+// restart presents the same credentials and gets the same answer, so a mount that dies on one exits
+// as revoked, not as an outage.
+func CredentialsRejected(err error) bool {
+	return errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrCertRejected)
+}

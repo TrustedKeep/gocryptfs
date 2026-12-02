@@ -56,11 +56,9 @@ var (
 type gwConnector struct {
 	host   string // gateway host:port
 	nodeID string // travels in each request so the gateway can record and block by node
-	// mountID travels on the heartbeat, so keep can tell two processes reporting one NodeID apart.
-	mountID string
 	// identity travels in each request both so a blocklist entry naming one instance is enforceable
 	// on every call, not just on the heartbeat, and because it names the KEK to wrap under. It is
-	// empty until AdoptIdentity sets it; see instanceIdentity.
+	// empty until the first generate mints one; see instanceIdentity.
 	identity instanceIdentity
 	certDir  string
 	client   *http.Client
@@ -140,7 +138,7 @@ func (g *gwConnector) load() error {
 		Timeout: gwHTTPTimeout,
 		Transport: &http.Transport{
 			MaxIdleConns:    1,
-			MaxConnsPerHost: 2,
+			MaxConnsPerHost: MaxConns,
 			IdleConnTimeout: gwIdleConnTimeout,
 			TLSClientConfig: tlsConfig,
 		},
@@ -208,8 +206,9 @@ func (g *gwConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
 	if err != nil {
 		return TKFSDataKey{}, fmt.Errorf("gateway generate: %w", err)
 	}
-	// A rotation must come back under the KEK it named; a mint's id is adopted by the caller.
-	if err := g.identity.check(out.KeyID); err != nil {
+	// On a mint this is where the filesystem learns who it is; on a rotation this is the check that
+	// the id we sent is the one that came back.
+	if err := g.identity.adopt(out.KeyID); err != nil {
 		clear(dek)
 		return TKFSDataKey{}, fmt.Errorf("gateway generate: %w", err)
 	}
@@ -246,15 +245,15 @@ func (g *gwConnector) UnwrapTKFSDataKey(keyID string, ciphertext []byte) ([]byte
 	return dek, nil
 }
 
-func (g *gwConnector) Heartbeat(keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error) {
+func (g *gwConnector) Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error) {
 	req := model.TKFSHeartbeatRequest{
 		NodeID:        g.nodeID,
-		MountID:       g.mountID,
 		KekID:         g.identity.get(),
 		KeyIdx:        keyIdx,
 		KeyCreatedAt:  keyCreatedAt,
 		Identity:      g.machine(),
 		SharedStorage: g.sharedStorage,
+		Event:         event,
 	}
 	var out model.TKFSHeartbeatResponse
 	if err := g.post(gatewayHeartbeatPath, req, &out); err != nil {
@@ -294,7 +293,7 @@ func (g *gwConnector) post(path string, body, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("gateway %s: %w", path, err)
+		return fmt.Errorf("gateway %s: %w", path, transportErr(err))
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGatewayResponseBytes))
@@ -309,7 +308,7 @@ func (g *gwConnector) post(path string, body, out any) error {
 		// retrying it.
 		return fmt.Errorf("gateway %s: not authorized (HTTP 403): %w: %s", path, ErrDenied, bytes.TrimSpace(respBody))
 	case resp.StatusCode == http.StatusUnauthorized:
-		return fmt.Errorf("gateway %s: not authorized (HTTP 401): %s", path, bytes.TrimSpace(respBody))
+		return fmt.Errorf("gateway %s: not authorized (HTTP 401): %w: %s", path, ErrUnauthenticated, bytes.TrimSpace(respBody))
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented:
 		return fmt.Errorf("gateway %s: HTTP %d: %w: %s", path, resp.StatusCode, ErrNotImplemented, bytes.TrimSpace(respBody))
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:

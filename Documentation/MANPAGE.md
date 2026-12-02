@@ -46,7 +46,9 @@ action is to mount a filesystem (see SYNOPSIS).
 
 #### -fsck
 Check CIPHERDIR for consistency. If corruption is found, the
-exit code is 26.
+exit code is 26. Like a mount, it unwraps every key-ring entry, and an entry
+that fails ends it with a mount's exit code. It refuses a mounted filesystem
+with exit code 32.
 
 #### -h, -help
 Print a short help text that shows the more-often used options.
@@ -61,10 +63,10 @@ human consumption, stripping out sensitive data.
 Example:
 
     $ gocryptfs -info my_cipherdir
-    FeatureFlags:      GCMIV128 DirIV EMENames LongNames Raw64
+    FeatureFlags:      DirIV EMENames LongNames Raw64
 
-There is no key material to strip: the wrapped data keys live in the `KR`
-key-ring directory in the cipherdir, not in the config.
+There is no key material to strip: the wrapped data key lives in the separate
+`KR` key-ring file, not in the config.
 
 #### -init
 Initialize encrypted directory.
@@ -101,7 +103,7 @@ Defaults are fine.
 
 #### -aessiv
 Use the AES-SIV encryption mode. This is slower than AES-GCM but is
-secure with deterministic nonces as used in "-reverse" mode.
+secure with deterministic nonces.
 
 Run `gocryptfs -speed` to find out if and how much slower.
 
@@ -160,13 +162,6 @@ Raw64 feature flag set, and a mount takes the encoding from the config file
 rather than from the command line. Upstream keeps it reachable for config-less
 mounts (`-masterkey`, `-zerokey`), neither of which exists here, so there is no
 path on which it can matter. It is kept for upstream parity.
-
-#### -reverse
-Reverse mode shows a read-only encrypted view of a plaintext
-directory. Implies `-aessiv`.
-
-If you want to mount the encrypted view using `-masterkey`, you *must*
-specify `-aessiv`.
 
 #### -xchacha
 Use XChaCha20-Poly1305 file content encryption. This should be much faster
@@ -230,9 +225,7 @@ Only works when mounting as root, otherwise you get this error from fusermount3:
 Create a control socket at the specified location. The socket can be
 used to decrypt and encrypt paths inside the filesystem, and to trigger
 a key rotation (send `{"Rotate": true}`; the reply carries the new
-`KeyIdx`; refused on a "-ro" mount), and to ask which key-ring indices this mount could not unwrap
-(send `{"Status": true}`; the reply carries `KeyHoles`, and everything
-written under one of those indices fails with EIO until a remount). When using
+`KeyIdx`; refused on a "-ro" mount). When using
 this option, make sure that the directory you place the socket in is
 not world-accessible. For example, `/run/user/UID/my.socket` would
 be suitable.
@@ -241,40 +234,6 @@ be suitable.
 Enable (`-dev`) or disable (`-nodev`) device files in a gocryptfs mount
 (default: `-nodev`). If both are specified, `-nodev` takes precedence.
 You need root permissions to use `-dev`.
-
-#### -e PATH, -exclude PATH
-Only for reverse mode: exclude relative plaintext path from the encrypted
-view, matching only from root of mounted filesystem. Can be passed multiple
-times.
-
-Example that excludes the directories "Music" and "Movies" from the root
-directory:
-
-    gocryptfs -reverse -exclude Music -exclude Movies /home/user /mnt/user.encrypted
-
-See also `-exclude-wildcard`, `-exclude-from` and the [EXCLUDING FILES](#excluding-files) section.
-
-#### -ew GITIGNORE-PATTERN, -exclude-wildcard GITIGNORE-PATTERN
-Only for reverse mode: exclude paths from the encrypted view in gitignore(5) syntax,
-wildcards supported. Pass multiple times for multiple patterns.
-
-Example to exclude all `.mp3` files in any directory:
-
-    gocryptfs -reverse -exclude-wildcard '*.mp3' /home/user /mnt/user.encrypted
-
-Example to to exclude everything but the directory 'important' in the root dir:
-
-    gocryptfs -reverse -exclude-wildcard '*' -exclude-wildcard '!/important' /home/user /mnt/user.encrypted
-
-See also `-exclude-from` and the [EXCLUDING FILES](#excluding-files) section.
-
-#### -exclude-from FILE
-Only for reverse mode: reads gitignore patterns
-from a file. Can be passed multiple times. Example:
-
-    gocryptfs -reverse -exclude-from ~/crypt-exclusions /home/user /mnt/user.encrypted
-
-See also `-exclude`, `-exclude-wildcard` and the [EXCLUDING FILES](#excluding-files) section.
 
 #### -exec, -noexec
 Enable (`-exec`) or disable (`-noexec`) executables in a gocryptfs mount
@@ -356,16 +315,6 @@ Store names that are longer than 175 bytes in extra files (default true).
 This flag is only useful when recovering very old gocryptfs filesystems (gocryptfs v0.8 and earlier)
 using "-masterkey". It is ignored (stays at the default) otherwise.
 
-#### -node-id string
-Identify this mount to the key service, which records it and lets an
-administrator block by it. "-init" records a NodeID in the config (a random one
-by default), and a mount uses that unless "-node-id" overrides it.
-
-With "-sharedstorage", every mount of a cipherdir running at the same time needs
-its own NodeID: a writable mount using a live writable mount's NodeID is refused
-(exit code 32). On NFS, the NodeID of a mount whose host crashed stays taken
-until the server's lock lease runs out, about 90 seconds.
-
 #### -nodev
 See `-dev, -nodev`.
 
@@ -414,44 +363,38 @@ used internally for daemonization.
 Don't cross filesystem boundaries (like rsync's `--one-file-system`).
 Mountpoints will appear as empty directories.
 
-Only applicable to reverse mode.
-
 Limitation: Mounted single files (yes this is possible) are NOT hidden.
 
 #### -rotate-op-threshold int
 Encrypt operations under one data key before the mount rotates to a fresh one
 (default 1073741824, i.e. 2^30, which is roughly 4.4 TB at the default 4 KiB
-block size). Each mount persists its count in the key ring, and the counts of
-every mount of the filesystem are summed against the active entry, so the
-budget spans mounts rather than restarting with each one. It is checked on the
+block size). The count is persisted in the key ring against the active entry, so
+it spans mounts rather than restarting with each one. It is checked on the
 heartbeat timer and once before the filesystem is served, so a count earlier
 mounts left at or past the threshold rotates before this one writes anything.
 It is flushed once more at unmount so a mount shorter than one interval still
 contributes what it spent; that final flush never rotates.
 
-Only writes under the *current* key are counted. Rotation is additive — a new
-key is appended to the ring, subsequent writes use it, and nothing already
-written is re-encrypted — so a file created before a rotation keeps writing under
-its original key, which no later rotation can bound.
+Every write is under the *current* key, so the count covers all of them. Rotation
+is additive — a new key is appended to the ring and nothing already written is
+re-encrypted — so a file written before a rotation keeps its untouched blocks under
+the old key, while every block a later write touches is sealed under the new one.
 
 0 means unset and uses the default; there is no value that disables automatic
 rotation, and a negative one is a usage error. `-ro` suppresses it, because a
 read-only mount performs no encrypt operations and may not write the cipherdir.
 
-**Failing to keep the count ends the mount** rather than carrying on under a key
-whose budget nothing can account for: **exit code 36** if the counter could not
-be persisted, **exit code 34** if the threshold was crossed and the rotation failed
-(33 when the key service refuses the rotation, 35 for a `-sharedstorage` refusal). The
-usual causes are an unreachable gateway — which the heartbeat would end the mount
-over in any case — and an unwritable cipherdir.
+**Failing to keep the count suspends the mount** (see KEY-SERVICE HEARTBEAT)
+rather than carrying on under a key whose budget nothing can account for:
+either the counter could not be persisted, or the threshold rotation failed,
+three intervals in a row. A refusal, or a key ring that cannot take or persist
+the new key, suspends it at once. The usual causes are an unreachable gateway
+and an unwritable cipherdir. Before mounting, the same failures end the mount
+(**exit code 34**, or 33 for a refusal, 35 for a `-sharedstorage` refusal).
 
 #### -rw, -ro
 Mount the filesystem read-write (`-rw`, default) or read-only (`-ro`).
 If both are specified, `-ro` takes precedence.
-
-#### -reverse
-See the `-reverse` section in INIT OPTIONS. You need to specify the
-`-reverse` option both at `-init` and at mount.
 
 #### -serialize_reads
 The kernel usually submits multiple concurrent reads to service
@@ -476,8 +419,7 @@ Enable work-arounds so gocryptfs works better when the backing
 storage directory is concurrently accessed by multiple gocryptfs
 instances.
 
-It makes changes to the backing storage show up immediately, and lets several
-mounts share it (see below). In detail:
+At the moment, it does two things:
 
 1. Disable stat() caching so changes to the backing storage show up
    immediately.
@@ -494,26 +436,20 @@ gocryptfs on shared storage does not receive as much testing as the
 usual (exclusive) use-case. Please test your workload in advance
 and report any problems you may hit.
 
-With it, several gocryptfs processes may mount one cipherdir at once, on one
-host or on several hosts sharing the storage. Each picks up keys the others
-rotate to, within 10 seconds or as soon as it meets one. Concurrent writes to
-*different* files are safe; concurrent writes to the *same* file are not.
-
-Every mount of the cipherdir must pass "-sharedstorage": a mount without it is
-refused next to any other on the same host, and refuses them (exit code 32).
-The backing storage must be a local filesystem or NFS version 4.1 or later,
-mounted "hard" with server-side locking and close-to-open consistency; anything
-else is refused, and so is every platform but Linux. Every mount
-needs a config file of the same format and its own NodeID (see "-node-id"), and on one host
-its own "-ctlsock" path and "-health-check-port". Encrypted extended attributes are not available on AWS EFS,
-which does not support xattrs.
+It does not permit a second mount of a mounted filesystem: its key ring has one
+writer, so a second mount on the same host is refused (exit code 32). On NFS,
+EFS or SMB that lock does not reach other hosts, so mount such a cipherdir from
+one host at a time. A mount that finds the key ring changed under it, when it
+next rotates or counts operations, is suspended until it is remounted rather
+than writing it; two hosts writing it at the same moment can still lose an
+entry. A writable mount that cannot take the lock at all fails.
 
 It cannot be used with instance binding, which pins a filesystem to one
-machine. A gateway that requires binding refuses a `-sharedstorage` mount
-(**exit code 35**), at mount or on the first heartbeat, rekey or op-counter
-rotation of a running mount to reach such a gateway, for example behind a load
-balancer or after a gateway restart; a refused `-ctlsock` `Rotate` only returns
-the error. `-search` and `-mock-kms` mounts are never refused for it.
+machine. A gateway that requires binding refuses a `-sharedstorage` mount: at
+mount with **exit code 35**, and a running mount whose heartbeat, rekey or
+op-counter rotation reaches such a gateway, for example behind a load balancer
+or after a gateway restart, is suspended; a refused `-ctlsock` `Rotate` only
+returns the error. `-search` and `-mock-kms` mounts are never refused for it.
 
 More info: https://github.com/rfjakob/gocryptfs/issues/156
 
@@ -608,18 +544,13 @@ The masterkey option is meant as a recovery option for emergencies, such as
 if you have forgotten the password or lost the config file.
 
 Even if a config file exists, it will not be used. All non-standard
-settings have to be passed on the command line: `-aessiv` when you
-mount a filesystem that was created using reverse mode, or
+settings have to be passed on the command line, for example
 `-plaintextnames` for a filesystem that was created with that option.
 
-Example 1: Mount a filesystem that was created using default options:
+Example: Mount a filesystem that was created using default options:
 
     gocryptfs -masterkey=6f717d8b-6b5f8e8a-fd0aa206-778ec093-62c5669b-abd229cd-241e00cd-b4d6713d cipher mnt
     gocryptfs -masterkey=stdin cipher mnt
-
-Example 2: Mount a `gocryptfs -reverse` filesystem (note that you *must* specify `-aessiv`):
-
-    gocryptfs -masterkey=stdin -aessiv cipher mnt
 
 Applies to: all actions that ask for a password.
 
@@ -735,68 +666,6 @@ dash "-".
 
 Applies to: all actions.
 
-EXCLUDING FILES
-===============
-
-In reverse mode, it is possible to exclude files from the encrypted view, using
-the `-exclude`, `-exclude-wildcard` and `-exclude-from` options.
-
-`-exclude` matches complete paths, so `-exclude file.txt` only excludes a file
-named `file.txt` in the root of the mounted filesystem; files named `file.txt`
-in subdirectories are still visible. Wildcards are NOT supported.
-This option is kept for compatibility with the behavior up to version 1.6.x.
-New users should use `-exclude-wildcard` instead.
-
-`-exclude-wildcard` uses gitignore syntax and matches files anywhere, so `-exclude-wildcard file.txt`
-excludes files named `file.txt` in any directory. If you want to match complete
-paths, you can prefix the filename with a `/`: `-exclude-wildcard /file.txt`
-excludes only `file.txt` in the root of the mounted filesystem.
-
-If there are many exclusions, you can use `-exclude-from` to read gitignore
-patterns from a file. As with `-exclude-wildcard`, use a
-leading `/` to match complete paths.
-
-The rules for exclusion are that of [gitignore](https://git-scm.com/docs/gitignore#_pattern_format).
-In short:
-
-1. A blank line matches no files, so it can serve as a separator
-   for readability.
-2. A line starting with `#` serves as a comment. Put a backslash (`\`)
-   in front of the first hash for patterns that begin with a hash.
-3. Trailing spaces are ignored unless they are quoted with backslash (`\`).
-4. An optional prefix `!` negates the pattern; any matching file
-   excluded by a previous pattern will become included again. It is not
-   possible to re-include a file if a parent directory of that file is
-   excluded. Put a backslash (`\`) in front of the first `!` for
-   patterns that begin with a literal `!`, for example, `\!important!.txt`.
-5. If the pattern ends with a slash, it is removed for the purpose of the
-   following description, but it would only find a match with a directory.
-   In other words, `foo/` will match a directory foo and paths underneath it,
-   but will not match a regular file or a symbolic link foo.
-6. If the pattern does not contain a slash `/`, it is treated as a shell glob
-   pattern and checked for a match against the pathname relative to the
-   root of the mounted filesystem.
-7. Otherwise, the pattern is treated as a shell glob suitable for
-   consumption by fnmatch(3) with the FNM_PATHNAME flag: wildcards in the
-   pattern will not match a `/` in the pathname. For example,
-   `Documentation/*.html` matches `Documentation/git.html` but not
-   `Documentation/ppc/ppc.html` or `tools/perf/Documentation/perf.html`.
-8. A leading slash matches the beginning of the pathname. For example,
-   `/*.c` matches `cat-file.c` but not `mozilla-sha1/sha1.c`.
-9. Two consecutive asterisks (`**`) in patterns matched against full
-   pathname may have special meaning:
-    i.   A leading `**` followed by a slash means match in all directories.
-         For example, `**/foo` matches file or directory `foo` anywhere,
-         the same as pattern `foo`. `**/foo/bar` matches file or directory
-         `bar` anywhere that is directly under directory `foo`.
-    ii.  A trailing `/**` matches everything inside. For example, `abc/**`
-         matches all files inside directory `abc`, with infinite depth.
-    iii. A slash followed by two consecutive asterisks then a slash matches
-         zero or more directories. For example, `a/**/b` matches `a/b`,
-         `a/x/b`, `a/x/y/b` and so on.
-    iv.  Other consecutive asterisks are considered invalid.
-
-
 EXAMPLES
 ========
 
@@ -810,11 +679,10 @@ Create an encrypted filesystem in directory "mydir.crypt", mount it on "mydir":
 
 ### Mount
 
-Mount an encrypted view of joe's home directory using reverse mode:
+Mount the encrypted filesystem in "/home/joe.crypt" on "/home/joe.plain":
 
-	mkdir /home/joe.crypt
-	gocryptfs -init -reverse /home/joe
-	gocryptfs -reverse /home/joe /home/joe.crypt
+	mkdir /home/joe.plain
+	gocryptfs /home/joe.crypt /home/joe.plain
 
 ### fstab
 
@@ -837,7 +705,8 @@ KEY-SERVICE HEARTBEAT
 =====================
 
 A mount reports itself to its key service every five minutes — the
-TrustedGateway by default, keep directly under `-search`. The heartbeat
+TrustedGateway by default; under `-search`, keep, or Nexus when the
+TrustedSearch ramdisk selects it. The heartbeat
 registers the instance, the key-ring index it is writing under and the key
 service's creation time for that key, carries back
 any rekey an operator has asked for, is how the key service tells it that its
@@ -851,40 +720,67 @@ complete once the instance reports a newer key than it had when the request was
 made; a rotation it makes after the request for another reason, such as the
 `-ctlsock` `Rotate` command or the op counter, completes it too. Nothing dials
 the mount, so it listens on no inbound port for this. A rekey that arrives
-while the instance is down is collected when it returns. A rotation
-that fails ends the mount (**exit code 34**, or 33 when the key service refuses
-it, 35 for a `-sharedstorage` refusal) rather than leaving it writing under a
-key it was told to stop using. `-ro` suppresses the rotation, as it does the
-op counter's, and the request stays pending for a writable mount.
+while the instance is down is collected when it returns. A rotation that cannot
+get a new key is retried at the next heartbeat; three failures in a row suspend
+the mount rather than leaving it writing under a key it was told to stop using.
+A refusal suspends it at once, as does a key ring that cannot take or persist
+the new key. `-ro` suppresses the rotation, as it does
+the op counter's, and the request stays pending for a writable mount.
 
 **The first heartbeat is sent before anything is mounted.** A key service that
-refuses it, cannot be reached, or does not implement the route at all fails the
-mount outright (**exit code 33**), with no mountpoint ever attached. The key-ring
-unwrap, or a first mount's key generation, comes first: a refusal there is also
-exit code 33, and a key service that cannot be reached at all fails the mount
-there with exit code 11. A key
+refuses it, or rejects the instance's token, fails the mount outright (**exit
+code 33**), with no mountpoint ever attached. Anything else is tried up to
+four times, five seconds apart, with no retry starting after 45 seconds. A key service still
+unreachable, or still answering 404 for the route, then fails the mount with
+**exit code 36**, or 33 if it was rejecting the instance's certificate. The
+key-ring unwrap, or a first mount's key generation, comes first: a refusal or
+rejected credentials there is also exit code 33, not retried, and any other
+failure is an outage, exit code 36, after three tries for an unwrap. Every
+retained key-ring entry must unwrap, or the mount fails. A key
 service that cannot answer a heartbeat cannot revoke this instance either, so it
 does not get to serve one. A rekey that heartbeat brings back is carried out
 before the filesystem is served.
 
-Once mounted, a refusal — a blocklist entry naming the instance, its DN removed
-from the ACL (gateway mounts only; `-search` has no ACL), or the route
-disappearing under a running mount — ends the mount on the heartbeat that
-carries it. Merely *failing to reach* the key service is survivable twice, and
-the third consecutive failure ends it too. Removing the instance's CA from the
-gateway's trust set is one of those failures, not a refusal: the TLS handshake
+Once mounted, a refusal — a blocklist entry naming the instance, its DN
+removed from the ACL (gateway mounts only; `-search` has no ACL), or its
+certificate's subject removed from Nexus's `[search] systemsubjects` (Nexus
+mounts only) — suspends the mount on the heartbeat that carries it. Merely
+*failing to reach* the key service is survivable twice, and the third
+consecutive failure suspends it too. A 404 or 501 counts as failing to reach it
+(under `-search`, only when every host answers so), and so does a keep node
+that is still unsealing, which answers with a redirect to its unseal page. Removing the instance's CA from the gateway's trust set is one of those failures, not a refusal: the TLS handshake
 fails, so it takes three heartbeats. A heartbeat the key service answers but
 cannot record also counts as a failure, not as a success: revocation acts
 through that record, so a mount missing from it is one nobody can stop.
 
-Either way the mount ends the same way, and it is not abortable: a clean
-unmount is attempted, a busy mountpoint gets ten seconds and one more try, and
-the process then exits (**exit code 33**, or 35 for a `-sharedstorage` refusal)
-regardless, at worst leaving a dead mountpoint. Whether a filesystem outlives its key service does not depend on
-whether someone has a file open in it.
+**A running mount is never unmounted by the key service.** An unmounted
+mountpoint is an ordinary directory, and anything a writer put there would land
+on the local disk unencrypted. Suspended, the mount stays up and keeps its
+heartbeat, but every operation on it fails with EACCES ("Permission denied"),
+`stat` and `statfs` of the mountpoint included, so clients can tell something is
+wrong. So do the `-ctlsock` `EncryptPath` and `DecryptPath` commands; only
+closing and syncing files already open, and saving what a program already wrote
+into a memory-mapped file, still work. It resumes at the end of the
+first interval whose heartbeat is answered, unless a demanded rotation was
+refused in it or has failed three intervals in a row, and reports a mount to the
+key service as it does. So unblocking an instance, re-allowing its DN or ending
+an outage brings it back within one interval, with no remount. A mount
+suspended because another host changed its key ring (see `-sharedstorage`)
+resumes only when remounted. Suspending also
+has the kernel drop the cached pages of files still open, so a memory mapping
+made before it fails (SIGBUS) instead of reading or changing them. Until a
+file's pages are dropped, which normally takes milliseconds, a mapping can still
+change them.
+
+Suspension cannot cover the times nothing is mounted: before the first mount,
+after a crash or a failure before mounting, and after a stop or an `-idle`
+unmount, the mountpoint is an ordinary directory again. Make it immutable while
+it is empty (`chattr +i MOUNTPOINT`, as root) so that writes into it fail instead
+of landing on the local disk unencrypted; mounting over it still works.
 
 `-mock-kms` is the one mount with no heartbeat, and so neither revocation nor
-rekeying.
+rekeying. A filesystem created with `-mock-kms`, which keeps plaintext keys on
+local disk, mounts only when `-mock-kms` is given again (otherwise exit code 1).
 
 INSTANCE BINDING
 ================
@@ -898,19 +794,21 @@ the first EC2 instance to mount it through such a gateway, and
 refuses every call not from that instance, so a copied cipherdir and client
 certificate stop working anywhere else. Only a mount pairs: such a gateway
 refuses an unpaired filesystem's heartbeat and rotation, so a mount already
-running when binding is turned on exits with **exit code 33** at its next
-heartbeat and must be remounted by hand, which pairs it. A gateway that does
-not require binding pairs nothing. `-search` mounts reach keep directly, send
-no document and are never paired.
+running when binding is turned on is suspended at its next heartbeat and must
+be remounted by hand, which pairs it. A gateway that does
+not require binding pairs nothing. `-search` mounts reach keep, or Nexus when
+the TrustedSearch ramdisk selects it, without a gateway; they send no document
+and are never paired.
 
 Off EC2 there is no document: the mount warns once and carries on. A gateway
 that requires binding refuses such a mount, and one on any instance but its
-own, with **exit code 33**, at mount or on the next heartbeat; it refuses a
-`-sharedstorage` mount with **exit code 35**. A pairing cannot be moved, so a
-filesystem moved to a new instance is refused there until an administrator
+own: with **exit code 33** at mount, or by suspending it on the next heartbeat.
+It refuses a `-sharedstorage` mount the same way, with **exit code 35** at
+mount. A pairing cannot be moved, so a filesystem moved to a new instance is
+refused there until an administrator
 forgets the instance in the gateway; its next mount then pairs it with the new
-instance. Forgetting a mounted instance ends that mount with **exit code 33**
-at its next heartbeat, and remounting it pairs it again. Containers need IMDSv1,
+instance. Forgetting a mounted instance suspends that mount at its next
+heartbeat, and remounting it pairs it again. Containers need IMDSv1,
 or IMDSv2 with a hop limit of 2 or more.
 
 With `-mock-aws` (given at `-init`) the mount proves a fixed, fake instance
@@ -929,15 +827,16 @@ EXIT CODES
 24: could not write gocryptfs.conf (on "-init" or "-password")  
 26: fsck found errors  
 31: the health-check port could not be bound  
-32: a mount without -sharedstorage met another mount of the filesystem on this host, or a writable -sharedstorage mount met a live one using its NodeID  
-33: the key service withdrew this instance's authorization or would not answer a heartbeat  
-34: a rotation failed other than by a refusal — the op threshold's or a rekey's — or the newest key another mount published would not unwrap for a heartbeat interval  
-35: a gateway that requires instance binding refused this `-sharedstorage` mount  
-36: the key operation counter could not be persisted  
+32: the filesystem is already mounted by another gocryptfs process  
+33: before mounting, the key service refused this instance or rejected its credentials  
+34: before mounting, the key operation counter could not be persisted, or a rotation failed other than by a refusal — the op threshold's or a rekey's  
+35: before mounting, a gateway that requires instance binding refused this `-sharedstorage` mount  
+36: before mounting, the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal  
 other: please check the error message
 
-A systemd unit should set `RestartPreventExitStatus=33 35`, so a revoked or
-refused mount is not restarted into the same answer.
+Once mounted, none of these end the mount; it is suspended instead. A systemd
+unit should set `RestartPreventExitStatus=33 35`, so a mount refused at start is
+not restarted into the same answer.
 
 See also: https://github.com/rfjakob/gocryptfs/blob/master/internal/exitcodes/exitcodes.go
 

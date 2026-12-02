@@ -68,21 +68,25 @@ const (
 	// HealthCheck - the health-check port could not be bound. Usually another mount already
 	// holds it; pass -health-check-port to move it, or a negative value to opt out.
 	HealthCheck = 31
-	// AlreadyMounted - a mount without -sharedstorage met another mount of this filesystem on this
-	// host, in either order, or a writable -sharedstorage mount met a live one using its NodeID.
+	// AlreadyMounted - another gocryptfs process already has this filesystem mounted. A key ring
+	// has one writer, so a second mount is refused rather than left to race the first.
 	AlreadyMounted = 32
-	// Revoked - the key service withdrew this instance's authorization (a 403 on any key-service call)
-	// or would not answer a heartbeat at all. The mountpoint may be left dead if it was busy.
+	// Revoked - before mounting, the key service refused this instance (a 403) or
+	// rejected its credentials (a 401, or a TLS alert refusing its certificate). Restarting gets the
+	// same answer. A running mount suspends its file operations instead.
 	Revoked = 33
-	// RotateFailed - a rotation the op counter or a rekey demanded failed other than by a refusal, or
-	// the newest key another mount published would not unwrap for a heartbeat interval.
+	// RotateFailed - before mounting, a rotation the op counter or a rekey demanded failed other than
+	// by a refusal, or the op count could not be persisted. A running mount suspends its file
+	// operations instead.
 	RotateFailed = 34
-	// SharedStorageRefused - the gateway requires instance binding, which a -sharedstorage mount cannot
-	// keep. Remount without -sharedstorage, or through a gateway that does not require binding.
+	// SharedStorageRefused - before mounting, a gateway that requires instance binding, which a
+	// -sharedstorage mount cannot keep, refused it. Remount without -sharedstorage, or through a
+	// gateway that does not require binding.
 	SharedStorageRefused = 35
-	// OpCountFailed - this mount's key operation count could not be persisted, so the rotation
-	// threshold could no longer be enforced.
-	OpCountFailed = 36
+	// KeyServiceUnreachable - before mounting, the first heartbeat, a key-ring unwrap or a first mount's
+	// key generation failed other than by a refusal. An outage, not a decision about this instance, so
+	// unlike 33 and 35 a restart may succeed.
+	KeyServiceUnreachable = 36
 )
 
 // Err wraps an error with an associated numeric exit code

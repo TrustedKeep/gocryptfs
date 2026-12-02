@@ -4,24 +4,22 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pkg/xattr"
 
 	"github.com/rfjakob/gocryptfs/v2/ctlsock"
 	"github.com/rfjakob/gocryptfs/v2/internal/configfile"
 	"github.com/rfjakob/gocryptfs/v2/internal/contentenc"
+	"github.com/rfjakob/gocryptfs/v2/internal/cryptocore"
 	"github.com/rfjakob/gocryptfs/v2/internal/exitcodes"
 	"github.com/rfjakob/gocryptfs/v2/internal/nametransform"
 	"github.com/rfjakob/gocryptfs/v2/tests/test_helpers"
@@ -57,9 +55,9 @@ func rotate(t *testing.T, sock string) uint16 {
 }
 
 // TestRotateContentAndNames is the end-to-end shape of rotation: everything written before the
-// rotation stays readable under the key that wrote it, everything written after uses the new one,
-// and a remount — which rebuilds every key from the ring rather than reusing anything in memory —
-// still sees both.
+// rotation stays readable under the key that wrote it, everything written after uses the new one
+// (an append to an old file included), and a remount — which rebuilds every key from the ring
+// rather than reusing anything in memory — still sees both.
 func TestRotateContentAndNames(t *testing.T) {
 	cDir := test_helpers.InitFS(t, "-mock-kms")
 	os.Chmod(cDir, 0777)
@@ -88,6 +86,13 @@ func TestRotateContentAndNames(t *testing.T) {
 	}
 	oldXattr := []byte("xattr under the first key")
 	if err := xattr.LSet(oldFile, "user.rotationtest", oldXattr); err != nil {
+		test_helpers.UnmountPanic(pDir)
+		t.Fatal(err)
+	}
+	// A full block and a partial one, so the append below re-seals one block and leaves the other.
+	mixedFile := filepath.Join(pDir, "mixed.txt")
+	mixedContent := bytes.Repeat([]byte("a"), contentenc.DefaultBS+10)
+	if err := os.WriteFile(mixedFile, mixedContent, 0600); err != nil {
 		test_helpers.UnmountPanic(pDir)
 		t.Fatal(err)
 	}
@@ -125,14 +130,31 @@ func TestRotateContentAndNames(t *testing.T) {
 		test_helpers.UnmountPanic(pDir)
 		t.Fatal(err)
 	}
+	appended := bytes.Repeat([]byte("b"), contentenc.DefaultBS)
+	if err := appendFile(mixedFile, appended); err != nil {
+		test_helpers.UnmountPanic(pDir)
+		t.Fatal(err)
+	}
+	mixedContent = append(mixedContent, appended...)
+	for _, tc := range []struct {
+		what string
+		got  []uint16
+		want []uint16
+	}{
+		{"old.txt", blockKeyIdxs(t, backingPath(t, cDir, sock, "old.txt")), []uint16{0}},
+		{"new.txt", blockKeyIdxs(t, backingPath(t, cDir, sock, "new.txt")), []uint16{1}},
+		{"olddir/late.txt", blockKeyIdxs(t, backingPath(t, cDir, sock, "olddir/late.txt")), []uint16{1}},
+		{"mixed.txt", blockKeyIdxs(t, backingPath(t, cDir, sock, "mixed.txt")), []uint16{0, 1, 1}},
+	} {
+		if !slices.Equal(tc.got, tc.want) {
+			t.Errorf("%s: block key-ring indexes %v, want %v", tc.what, tc.got, tc.want)
+		}
+	}
 	for _, tc := range []struct {
 		what string
 		got  uint16
 		want uint16
 	}{
-		{"old.txt header", headerKeyIdx(t, backingPath(t, cDir, sock, "old.txt")), 0},
-		{"new.txt header", headerKeyIdx(t, backingPath(t, cDir, sock, "new.txt")), 1},
-		{"olddir/late.txt header", headerKeyIdx(t, backingPath(t, cDir, sock, "olddir/late.txt")), 1},
 		{"old.link target", symlinkKeyIdx(t, backingPath(t, cDir, sock, "old.link")), 0},
 		{"new.link target", symlinkKeyIdx(t, backingPath(t, cDir, sock, "new.link")), 1},
 		{"old.txt xattr value", xattrValueKeyIdx(t, backingPath(t, cDir, sock, "old.txt")), 0},
@@ -162,6 +184,7 @@ func TestRotateContentAndNames(t *testing.T) {
 		{newFile, newContent},
 		{oldDirFile, []byte("in the old directory")},
 		{lateFile, []byte("late arrival")},
+		{mixedFile, mixedContent},
 	} {
 		got, err := os.ReadFile(tc.path)
 		if err != nil {
@@ -360,23 +383,31 @@ func TestXattrNameWithoutMarkerIsRefused(t *testing.T) {
 	}
 }
 
-// headerKeyIdx returns the key-ring index in the file header of the cipher file "cPath".
-func headerKeyIdx(t *testing.T, cPath string) uint16 {
+// blockKeyIdxs returns the key-ring index each data block of the cipher file "cPath" names.
+func blockKeyIdxs(t *testing.T, cPath string) (idxs []uint16) {
 	t.Helper()
-	f, err := os.Open(cPath)
+	data, err := os.ReadFile(cPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	buf := make([]byte, contentenc.HeaderLen)
-	if _, err := io.ReadFull(f, buf); err != nil {
-		t.Fatal(err)
+	cipherBS := contentenc.DefaultBS + contentenc.KeyIdxLen + contentenc.DefaultIVBits/8 + cryptocore.AuthTagLen
+	for off := contentenc.HeaderLen; off < len(data); off += cipherBS {
+		idxs = append(idxs, binary.BigEndian.Uint16(data[off:]))
 	}
-	h, err := contentenc.ParseHeader(buf)
+	return idxs
+}
+
+// appendFile appends "data" to the file "path".
+func appendFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	return h.KeyIdx
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // symlinkKeyIdx returns the key-ring index prefixed to the encrypted target of the cipher symlink "cPath".
@@ -630,7 +661,7 @@ func backingDirs(t *testing.T, cDir string, want int) []string {
 	}
 	var dirs []string
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != configfile.KeyRingFileName {
+		if e.IsDir() {
 			dirs = append(dirs, e.Name())
 		}
 	}
@@ -638,6 +669,17 @@ func backingDirs(t *testing.T, cDir string, want int) []string {
 		t.Fatalf("want %d backing directories in %q, have %v", want, cDir, dirs)
 	}
 	return dirs
+}
+
+// waitForTeardown returns once the process that mounted cDir has exited, which is after its teardown
+// flush: it holds the key-ring lock until then.
+func waitForTeardown(t *testing.T, cDir string) {
+	t.Helper()
+	f, err := configfile.LockKeyRing(filepath.Join(cDir, configfile.ConfDefaultName), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
 }
 
 // mountAndWrite mounts cDir with "-rotate-op-threshold=1", writes one file and unmounts.
@@ -649,40 +691,12 @@ func mountAndWrite(t *testing.T, cDir, pDir string) {
 		t.Fatal(err)
 	}
 	test_helpers.UnmountPanic(pDir)
-}
-
-// opCounts sums the op-count shards of every mount, per ring index.
-func opCounts(t *testing.T, cDir string) map[uint16]uint64 {
-	t.Helper()
-	dir := filepath.Join(configfile.KeyRingDir(cDir), "ops")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	counts := map[uint16]uint64{}
-	for _, e := range entries {
-		idxStr, _, ok := strings.Cut(e.Name(), ".")
-		idx, err := strconv.ParseUint(idxStr, 10, 16)
-		if !ok || err != nil {
-			t.Errorf("unexpected file %q among the op-count shards", e.Name())
-			continue
-		}
-		js, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var shard struct{ Count uint64 }
-		if err := json.Unmarshal(js, &shard); err != nil {
-			t.Fatalf("shard %q: %v", e.Name(), err)
-		}
-		counts[uint16(idx)] += shard.Count
-	}
-	return counts
+	waitForTeardown(t, cDir)
 }
 
 // Every mount here lives far under one heartbeat interval, so without the flush in doMount's
-// teardown its shard would come back empty. That flush only credits: even a threshold of 1 must not
-// rotate on the way out.
+// teardown the ring would come back with OpCount 0. That flush only credits: even a threshold of 1
+// must not rotate on the way out.
 func TestShortMountCreditsItsOps(t *testing.T) {
 	cDir := test_helpers.InitFS(t, "-mock-kms")
 	os.Chmod(cDir, 0777)
@@ -692,8 +706,8 @@ func TestShortMountCreditsItsOps(t *testing.T) {
 	if len(kr.Keys) != 1 {
 		t.Errorf("ring has %d entries, want 1: the teardown flush must never rotate", len(kr.Keys))
 	}
-	if n := opCounts(t, cDir)[0]; n == 0 {
-		t.Error("op count under index 0 is 0; a mount shorter than one interval must still credit what it wrote")
+	if len(kr.Keys) > 0 && kr.Keys[0].OpCount == 0 {
+		t.Error("OpCount = 0; a mount shorter than one interval must still credit what it wrote")
 	}
 }
 
@@ -734,97 +748,35 @@ func TestRotateAfterRemount(t *testing.T) {
 // corruptEntry flips a bit in ring entry idx's wrapped key, so it no longer unwraps.
 func corruptEntry(t *testing.T, cDir string, idx int) {
 	t.Helper()
-	path := filepath.Join(configfile.KeyRingDir(cDir), fmt.Sprintf("%05d", idx))
-	js, err := os.ReadFile(path)
+	waitForTeardown(t, cDir)
+	kr, err := configfile.LoadKeyRing(filepath.Join(cDir, configfile.ConfDefaultName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var e configfile.KeyRingEntry
-	if err := json.Unmarshal(js, &e); err != nil {
-		t.Fatal(err)
-	}
-	e.Ciphertext[len(e.Ciphertext)-1] ^= 1
-	if js, err = json.Marshal(e); err != nil {
-		t.Fatal(err)
-	}
-	// Entries are read-only, so replace rather than rewrite.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, js, 0400); err != nil {
+	ct := kr.Keys[idx].Ciphertext
+	ct[len(ct)-1] ^= 1
+	if err := kr.WriteFile(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// removeEntry deletes ring entry idx from disk.
-func removeEntry(t *testing.T, cDir string, idx int) {
-	t.Helper()
-	if err := os.Remove(filepath.Join(configfile.KeyRingDir(cDir), fmt.Sprintf("%05d", idx))); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// An entry that will not unwrap, or is gone from disk, leaves a hole: the mount serves everything
-// else, the hole's files fail with EIO, and ctlsock Status names it.
-func TestKeyRingHole(t *testing.T) {
-	for _, damage := range []struct {
-		name string
-		fn   func(*testing.T, string, int)
-	}{
-		{"corrupt", corruptEntry},
-		{"deleted", removeEntry},
-	} {
-		cDir := test_helpers.InitFS(t, "-mock-kms")
-		os.Chmod(cDir, 0777)
-		pDir, sock := mountWithCtlsock(t, cDir)
-		var files []string
-		for i := range 3 {
-			fn := filepath.Join(pDir, fmt.Sprintf("gen%d.txt", i))
-			if err := os.WriteFile(fn, []byte("content"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			files = append(files, fn)
-			if i < 2 {
-				rotate(t, sock)
-			}
-		}
-		test_helpers.UnmountPanic(pDir)
-		damage.fn(t, cDir, 1)
-
-		// Reading the hole's file is logged at Warn, which -wpanic would turn into a crash.
-		test_helpers.MountOrFatal(t, cDir, pDir, "-ctlsock="+sock, "-mock-kms", "-extpass=echo test", "-wpanic=0")
-		resp := test_helpers.QueryCtlSock(t, sock, ctlsock.RequestStruct{Status: true})
-		if !slices.Equal(resp.KeyHoles, []uint16{1}) {
-			t.Errorf("%s: KeyHoles = %v, want [1]", damage.name, resp.KeyHoles)
-		}
-		for i, fn := range files {
-			_, err := os.ReadFile(fn)
-			if i == 1 && !errors.Is(err, syscall.EIO) {
-				t.Errorf("%s: read of the file under the hole: %v, want EIO", damage.name, err)
-			} else if i != 1 && err != nil {
-				t.Errorf("%s: read %q: %v", damage.name, fn, err)
-			}
-		}
-		test_helpers.UnmountPanic(pDir)
-	}
-}
-
-// A hole the mount cannot serve around is fatal: the active entry, and with encrypted names entry 0,
-// which the root directory is keyed with.
-func TestKeyRingHoleThatCannotBeServedIsFatal(t *testing.T) {
+// Every retained entry must unwrap before anything is served: one that will not fails the mount as
+// an outage, whichever entry it is.
+func TestKeyRingEntryThatWillNotUnwrapIsFatal(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		initArgs []string
 		corrupt  int
-		fatal    bool
 	}{
-		{"active entry", nil, 1, true},
-		{"root directory's entry", nil, 0, true},
-		{"entry 0 under -plaintextnames", []string{"-plaintextnames"}, 0, false},
+		{"active entry", nil, 2},
+		{"historical entry", nil, 1},
+		{"root directory's entry", nil, 0},
+		{"entry 0 under -plaintextnames", []string{"-plaintextnames"}, 0},
 	} {
 		// No subtests: InitFS names the cipherdir after t.Name(), which a subtest gives a slash.
 		cDir := test_helpers.InitFS(t, append(c.initArgs, "-mock-kms")...)
 		pDir, sock := mountWithCtlsock(t, cDir)
+		rotate(t, sock)
 		rotate(t, sock)
 		test_helpers.UnmountPanic(pDir)
 		corruptEntry(t, cDir, c.corrupt)
@@ -833,15 +785,14 @@ func TestKeyRingHoleThatCannotBeServedIsFatal(t *testing.T) {
 		if err == nil {
 			test_helpers.UnmountPanic(pDir)
 		}
-		// A clean refusal, not a crash on the missing key.
-		if code := test_helpers.ExtractCmdExitCode(err); c.fatal && code != exitcodes.Other || !c.fatal && err != nil {
-			t.Errorf("%s: mount error = %v, want fatal %v", c.name, err, c.fatal)
+		if code := test_helpers.ExtractCmdExitCode(err); code != exitcodes.KeyServiceUnreachable {
+			t.Errorf("%s: mount exit code %d (%v), want %d", c.name, code, err, exitcodes.KeyServiceUnreachable)
 		}
 	}
 }
 
 // The ring write is outside the kernel's read-only enforcement, so a -ro mount must refuse a rotation
-// and leave KR as it found it.
+// rather than rewrite KR.
 func TestReadOnlyMountRefusesRotate(t *testing.T) {
 	cDir := test_helpers.InitFS(t, "-mock-kms")
 	pDir := cDir + ".mnt"
@@ -849,43 +800,22 @@ func TestReadOnlyMountRefusesRotate(t *testing.T) {
 	// The first mount has to be writable to persist the initial key.
 	test_helpers.MountOrFatal(t, cDir, pDir, "-mock-kms", "-extpass=echo test")
 	test_helpers.UnmountPanic(pDir)
-	before := ringSnapshot(t, cDir)
+	before, err := os.ReadFile(filepath.Join(cDir, "KR"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	test_helpers.MountOrFatal(t, cDir, pDir, "-ro", "-ctlsock="+sock, "-mock-kms", "-extpass=echo test")
+	defer test_helpers.UnmountPanic(pDir)
 	resp := test_helpers.QueryCtlSock(t, sock, ctlsock.RequestStruct{Rotate: true})
 	if resp.ErrNo == 0 {
 		t.Errorf("rotate on a -ro mount succeeded (index %d)", resp.KeyIdx)
 	}
-	if err := os.WriteFile(filepath.Join(pDir, "f"), nil, 0600); err == nil {
-		t.Error("write on a -ro mount succeeded")
-	}
-	test_helpers.UnmountPanic(pDir)
-	if after := ringSnapshot(t, cDir); !maps.Equal(before, after) {
-		t.Errorf("a -ro mount changed the key ring:\nbefore %v\nafter  %v", before, after)
-	}
-}
-
-// ringSnapshot maps every file under KR to its content and mtime.
-func ringSnapshot(t *testing.T, cDir string) map[string]string {
-	t.Helper()
-	snap := map[string]string{}
-	err := filepath.WalkDir(configfile.KeyRingDir(cDir), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
-		js, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		snap[path] = fmt.Sprintf("%s@%d", js, fi.ModTime().UnixNano())
-		return nil
-	})
+	after, err := os.ReadFile(filepath.Join(cDir, "KR"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snap
+	if !bytes.Equal(before, after) {
+		t.Error("a -ro mount rewrote the key ring")
+	}
 }

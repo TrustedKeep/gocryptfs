@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/cipher"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -19,6 +18,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,7 +30,6 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/rfjakob/eme"
 
-	"github.com/rfjakob/gocryptfs/v2/internal/backingfs"
 	"github.com/rfjakob/gocryptfs/v2/internal/configfile"
 	"github.com/rfjakob/gocryptfs/v2/internal/contentenc"
 	"github.com/rfjakob/gocryptfs/v2/internal/cryptocore"
@@ -39,6 +38,7 @@ import (
 	"github.com/rfjakob/gocryptfs/v2/internal/fusefrontend"
 	"github.com/rfjakob/gocryptfs/v2/internal/nametransform"
 	"github.com/rfjakob/gocryptfs/v2/internal/openfiletable"
+	"github.com/rfjakob/gocryptfs/v2/internal/syscallcompat"
 	"github.com/rfjakob/gocryptfs/v2/internal/tkc"
 	"github.com/rfjakob/gocryptfs/v2/internal/tlog"
 )
@@ -53,14 +53,6 @@ type AfterUnmounter interface {
 // doMount mounts an encrypted directory.
 // Called from main.
 func doMount(args *argContainer) {
-	// Registered first so it runs last, after every other teardown: a mount that was ended by
-	// the gateway or by losing its write key reports that, whether the forceful path reached its
-	// own os.Exit first or the unmount completed and srv.Wait() returned below.
-	defer func() {
-		if code := fatalExitCode.Load(); code != 0 {
-			os.Exit(int(code))
-		}
-	}()
 	// Check mountpoint
 	var err error
 	args.mountpoint, err = filepath.Abs(flagSet.Arg(1))
@@ -68,60 +60,9 @@ func doMount(args *argContainer) {
 		tlog.Fatal.Printf("Invalid mountpoint: %v", err)
 		os.Exit(exitcodes.MountPoint)
 	}
-	// A config file is mandatory: it names the key service this filesystem's keys come from, and
-	// there is no password or master-key path to fall back on.
-	cf, err := loadConfig(args)
-	if err != nil {
-		exitcodes.Exit(err)
-	}
-	// Before anything that a second mount would collide on, so this is the error it reports. The wait
-	// covers the previous mount of this filesystem, which exits a moment after its unmount returns.
-	ringLock, err := configfile.LockKeyRing(args.cipherdir, args.sharedstorage, time.Second)
-	if errors.Is(err, configfile.ErrKeyRingInUse) {
-		if args.sharedstorage {
-			tlog.Fatal.Printf("%s is mounted by a TKFS process without -sharedstorage", args.cipherdir)
-		} else {
-			tlog.Fatal.Printf("%s is already mounted by another TKFS process; mounts that share it all need -sharedstorage",
-				args.cipherdir)
-		}
-		os.Exit(exitcodes.AlreadyMounted)
-	} else if err != nil {
-		tlog.Warn.Printf("Cannot lock the cipherdir, so mixing shared and exclusive mounts would not be refused: %v", err)
-	}
+	// Before anything that a second mount would collide on, so the lock is the error it reports.
+	cf, ringLock := openKeyRing(args)
 	defer ringLock.Close()
-	if args.sharedstorage {
-		if err := backingfs.CheckShared(args.cipherdir); err != nil {
-			tlog.Fatal.Printf("-sharedstorage: %v", err)
-			os.Exit(exitcodes.Usage)
-		}
-	}
-	args._mountID = hex.EncodeToString(cryptocore.RandBytes(16))
-	nodeID := cf.NodeID
-	if args.nodeID != "" {
-		nodeID = args.nodeID
-	}
-	// The NodeID lock lives in the ring's directory, so a writable mount creates it first.
-	if !args.ro {
-		if err := configfile.CreateKeyRingDir(args.cipherdir); err != nil {
-			tlog.Fatal.Printf("Cannot create the key ring: %v", err)
-			code := exitcodes.WriteConf
-			if e := (exitcodes.Err{}); errors.As(err, &e) {
-				code = e.Code()
-			}
-			os.Exit(code)
-		}
-	}
-	if args.sharedstorage && !args.ro {
-		nodeLock, err := configfile.LockNodeID(args.cipherdir, nodeID, time.Second)
-		if errors.Is(err, configfile.ErrNodeIDInUse) {
-			tlog.Fatal.Printf("Another mount of %s is using NodeID %q; give each -sharedstorage mount its own -node-id",
-				args.cipherdir, nodeID)
-			os.Exit(exitcodes.AlreadyMounted)
-		} else if err != nil {
-			tlog.Warn.Printf("Cannot lock NodeID %q, so a second mount using it would not be refused: %v", nodeID, err)
-		}
-		defer nodeLock.Close()
-	}
 
 	// We cannot mount "/home/user/.cipher" at "/home/user" because the mount
 	// will hide ".cipher" also for us.
@@ -130,8 +71,8 @@ func doMount(args *argContainer) {
 			args.mountpoint, args.cipherdir)
 		os.Exit(exitcodes.MountPoint)
 	}
-	// Reverse-mounting "/foo" at "/foo/mnt" means we would be recursively
-	// encrypting ourselves.
+	// Mounting "/foo" at "/foo/mnt" means the mountpoint would hide part of
+	// our own backing storage.
 	if strings.HasPrefix(args.mountpoint, args.cipherdir+"/") {
 		tlog.Fatal.Printf("Mountpoint %q is contained in cipherdir %q, this is not supported",
 			args.mountpoint, args.cipherdir)
@@ -182,14 +123,9 @@ func doMount(args *argContainer) {
 		}()
 	}
 
-	// connect to KMS
-	security.Memlock()
-	// The instance's identity lives in the key ring, which is not loaded until initFuseFrontend, so
-	// the connector is built without one and is handed it there.
-	tkc.Connect(tkc.ConnectOptions{GatewayHost: cf.GatewayHost, GatewayCertDir: args.gatewayCertDir, NodeID: nodeID,
-		MountID: args._mountID, MockStoreID: cf.NodeID, MockKMS: cf.MockKMS, MockAWS: cf.MockAWS, Search: cf.IsSearch,
-		SharedStorage: args.sharedstorage})
+	connectKeyService(args, cf)
 
+	args._keyGate = new(keyGate)
 	// Initialize gocryptfs (read config file, ask for password, ...)
 	fs, rotator, wipeKeys := initFuseFrontend(args)
 	// Try to wipe secret keys from memory after unmount
@@ -204,20 +140,21 @@ func doMount(args *argContainer) {
 		opThreshold: autoRotateThreshold(args),
 		mountpoint:  args.mountpoint,
 		exit:        os.Exit,
-		stop:        make(chan struct{}),
+		gate:        args._keyGate,
 	}
 	// Registered after the wipe so it runs before it: a mount that lived less than one interval
 	// would otherwise contribute nothing to the budget its writes spent.
 	defer m.flushOpCountsAtUnmount()
+	defer m.reportUnmount()
 	// Before anything is mounted: a gateway that will not answer a heartbeat cannot revoke this
 	// instance either, and a fatal exit here leaves no mountpoint behind.
 	m.verifyKeyService()
 	// Also before mounting, so a count earlier mounts left past the threshold rotates now.
-	m.flushOpCounts()
+	m.flushOpCountsBeforeMount()
 
 	// Initialize go-fuse FUSE server
-	srv := initGoFuse(fs, args)
-	m.srv = srv
+	// The key service already heard this mount, so a mount that fails takes it back.
+	srv := initGoFuse(fs, args, m.reportUnmount)
 	if x, ok := fs.(AfterUnmounter); ok {
 		defer x.AfterUnmount()
 	}
@@ -263,12 +200,14 @@ func doMount(args *argContainer) {
 	// Wait for SIGINT in the background and unmount ourselves if we get it.
 	// This prevents a dangling "Transport endpoint is not connected"
 	// mountpoint if the user hits CTRL-C.
-	handleSigint(srv, args.mountpoint, m.flushOpCountsAtUnmount)
+	handleSigint(srv, args.mountpoint, func() {
+		m.flushOpCountsAtUnmount()
+		m.reportUnmount()
+	})
 	// Return memory that was allocated for stuff that is no longer needed to the OS
 	debug.FreeOSMemory()
 	// Set up autounmount, if requested.
 	if args.idle > 0 {
-		// Not being in reverse mode means we always have a forward file system.
 		fwdFs := fs.(*fusefrontend.RootNode)
 		go idleMonitor(args.idle, fwdFs, srv, args.mountpoint)
 	}
@@ -467,13 +406,9 @@ func initFuseFrontend(args *argContainer) (rootNode fs.InodeEmbedder, rotator *k
 	}
 	// The first mount of a filesystem generates its data key; later mounts unwrap every retained
 	// key-ring entry, so data written under a superseded key stays readable.
-	keyRing, err := configfile.LoadKeyRing(args.cipherdir)
+	keyRing, err := configfile.LoadKeyRing(args.config)
 	if err != nil {
 		tlog.Fatal.Printf("Cannot read key ring: %v", err)
-		exitcodes.Exit(err)
-	}
-	if err := configfile.CheckFormat(args.cipherdir, confFile, args._mountID, args.ro); err != nil {
-		tlog.Fatal.Printf("%v", err)
 		exitcodes.Exit(err)
 	}
 	var freshKey []byte
@@ -490,14 +425,14 @@ func initFuseFrontend(args *argContainer) (rootNode fs.InodeEmbedder, rotator *k
 		}
 		freshKey = generateInitialDataKey(args, keyRing, frontendArgs.PlaintextNames, frontendArgs.DeterministicNames)
 	}
-	// Every mount takes its identity from the ring, a first mount's included, or its next generate
+	// A mint has already adopted the identity. Every later mount gets it here, or its next generate
 	// would mint a second KEK.
 	if err := tkc.DataKey().AdoptIdentity(keyRing.KekID()); err != nil {
 		tlog.Fatal.Printf("%v", err)
 		os.Exit(exitcodes.Other)
 	}
 	// freshKey is nil when the ring already had a key, which is the usual case.
-	ks := buildKeySets(keyRing, freshKey, cryptoBackend, IVBits, frontendArgs.PlaintextNames)
+	ks := buildKeySets(keyRing, freshKey, cryptoBackend, IVBits)
 
 	cEnc := contentenc.New(ks.core, ks.aeads, contentenc.DefaultBS)
 	nameTransform := nametransform.New(ks.emeCiphers, frontendArgs.LongNames, args.longnamemax,
@@ -506,8 +441,7 @@ func initFuseFrontend(args *argContainer) (rootNode fs.InodeEmbedder, rotator *k
 	tlog.Debug.Printf("frontendArgs: %s", tlog.JSONDump(frontendArgs))
 	rootNode = fusefrontend.NewRootNode(frontendArgs, cEnc, nameTransform)
 
-	if rotator, err = newKeyRotator(args._mountID, keyRing, ks.holes, args.ro, cryptoBackend, IVBits, cEnc,
-		nameTransform); err != nil {
+	if rotator, err = newKeyRotator(args.config, keyRing, cryptoBackend, IVBits, cEnc, nameTransform); err != nil {
 		tlog.Fatal.Printf("%v", err)
 		os.Exit(exitcodes.Other)
 	}
@@ -518,16 +452,16 @@ func initFuseFrontend(args *argContainer) (rootNode fs.InodeEmbedder, rotator *k
 		var rotate func() (uint16, error)
 		//a read only mount will never rotate
 		if !args.ro {
-			rotate = func() (uint16, error) { return rotator.rotate(rotateTrigger{manual: true}) }
+			rotate = rotator.rotate
 		}
-		go ctlsocksrv.Serve(args._ctlsockFd, rootNode.(ctlsocksrv.Interface), rotate, rotator.keyHoles)
+		go ctlsocksrv.Serve(args._ctlsockFd, gateCtl(rootNode.(ctlsocksrv.Interface), args._keyGate), rotate)
 	}
 	return rootNode, rotator, func() {
 		// Names first: cEnc.Wipe() forces the one GC, and it can only collect the EME key
 		// schedules if their references are already gone.
 		nameTransform.Wipe()
 		cEnc.Wipe()
-		// Release the data-key connector's network connections.
+		// Release the data-key connector (network connections / bbolt handle).
 		if err := tkc.DataKey().Close(); err != nil {
 			tlog.Warn.Printf("Error closing data-key connector: %v", err)
 		}
@@ -536,30 +470,26 @@ func initFuseFrontend(args *argContainer) (rootNode fs.InodeEmbedder, rotator *k
 
 // keySets is what a mount's key ring unwraps to.
 type keySets struct {
-	// core is the newest entry's, which is what contentenc reads IVLen and the nonce generator
-	// from.
+	// core is the newest entry's, which is what contentenc reads IVLen from.
 	core *cryptocore.CryptoCore
-	// aeads and emeCiphers are indexed by ring index. A nil entry is a hole.
+	// aeads and emeCiphers are indexed by ring index.
 	aeads      []cipher.AEAD
 	emeCiphers []*eme.EMECipher
-	// holes are the ring indices whose key the key service would not return, in ring order. Fixed
-	// for the life of the mount: nothing retries an unwrap afterwards.
-	holes []uint16
 }
 
-// unwrapAttempts is how many times a failed unwrap is tried before the entry becomes a hole. The
-// budget is paid per retained entry, so it is kept small.
+// unwrapAttempts is how many times a failed unwrap is tried before the mount fails. The budget is
+// paid per retained entry, so it is kept small.
 const unwrapAttempts = 3
 
 // unwrapRetryDelay is the wait before the first retry, doubled after each one. Tests shorten it.
 var unwrapRetryDelay = 500 * time.Millisecond
 
-// unwrapDataKey unwraps one ring entry, retrying anything but a refusal (ErrDenied): that is the key
-// service deciding, and asking again would only repeat the answer.
+// unwrapDataKey unwraps one ring entry, retrying anything but a refusal (ErrDenied, or rejected
+// credentials): that is the key service deciding, and asking again would only repeat the answer.
 func unwrapDataKey(dk tkc.DataKeyConnector, idx uint16, e configfile.KeyRingEntry) (key []byte, err error) {
 	for attempt := 1; ; attempt++ {
 		key, err = dk.UnwrapTKFSDataKey(e.KeyID, e.Ciphertext)
-		if err == nil || errors.Is(err, tkc.ErrDenied) || attempt >= unwrapAttempts {
+		if err == nil || errors.Is(err, tkc.ErrDenied) || tkc.CredentialsRejected(err) || attempt >= unwrapAttempts {
 			return key, err
 		}
 		delay := unwrapRetryDelay << (attempt - 1)
@@ -569,54 +499,78 @@ func unwrapDataKey(dk tkc.DataKeyConnector, idx uint16, e configfile.KeyRingEntr
 	}
 }
 
+// unwrapRing fills each nil slot of keys with its ring entry's key: the first alone, since behind a gateway
+// requiring binding it binds an unbound instance, then tkc.MaxConns at a time. Once one fails no more start,
+// and it returns that failure, wiping the keys it holds.
+func unwrapRing(dk tkc.DataKeyConnector, entries []configfile.KeyRingEntry, keys [][]byte) error {
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+		started  int
+	)
+	slots := make(chan struct{}, tkc.MaxConns)
+	for i, e := range entries {
+		if keys[i] != nil {
+			continue
+		}
+		slots <- struct{}{}
+		mu.Lock()
+		failed := firstErr != nil
+		mu.Unlock()
+		if failed {
+			<-slots
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			key, err := unwrapDataKey(dk, uint16(i), e)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("failed to unwrap key-ring index %d: %w", i, err)
+			}
+			keys[i] = key
+		}()
+		if started++; started == 1 {
+			wg.Wait()
+		}
+	}
+	wg.Wait()
+	if firstErr != nil {
+		for _, k := range keys {
+			clear(k)
+		}
+	}
+	return firstErr
+}
+
 // buildKeySets unwraps every retained key-ring entry into the content AEAD and EME name cipher at its
-// ring index. freshKey, if non-nil, is the plaintext of the entry this mount just generated.
-func buildKeySets(kr *configfile.KeyRing, freshKey []byte, backend cryptocore.AEADTypeEnum, ivBits int, plaintextNames bool) *keySets {
+// ring index, exiting if any entry will not unwrap. freshKey, if non-nil, is the plaintext of the entry
+// this mount just generated.
+func buildKeySets(kr *configfile.KeyRing, freshKey []byte, backend cryptocore.AEADTypeEnum, ivBits int) *keySets {
 	activeIdx, err := kr.ActiveIdx()
 	if err != nil {
 		tlog.Fatal.Printf("%v", err)
 		os.Exit(exitcodes.Other)
 	}
+	keys := make([][]byte, len(kr.All()))
+	keys[activeIdx] = freshKey
+	if err := unwrapRing(tkc.DataKey(), kr.All(), keys); err != nil {
+		tlog.Fatal.Printf("%v", err)
+		os.Exit(outageExit(err))
+	}
 	ks := &keySets{
 		aeads:      make([]cipher.AEAD, int(activeIdx)+1),
 		emeCiphers: make([]*eme.EMECipher, int(activeIdx)+1),
 	}
-	for i, e := range kr.All() {
+	for i, key := range keys {
 		idx := uint16(i)
-		key := freshKey
-		if idx != activeIdx || key == nil {
-			if e.Missing() {
-				err = errors.New("its entry is missing from the key ring")
-			} else {
-				key, err = unwrapDataKey(tkc.DataKey(), idx, e)
-			}
-			if err != nil {
-				// The refusal is the mount's, not the entry's, so it is never a hole.
-				if errors.Is(err, tkc.ErrSharedStorageRefused) {
-					tlog.Fatal.Printf("Failed to unwrap key-ring index %d: %v", idx, err)
-					os.Exit(keyServiceExit(err, exitcodes.Other))
-				}
-				// The root diriv is stamped with index 0, so with encrypted names no path
-				// resolves without it.
-				if idx == activeIdx || (idx == 0 && !plaintextNames) {
-					tlog.Fatal.Printf("Failed to unwrap key-ring index %d, which this mount cannot serve without: %v", idx, err)
-					os.Exit(keyServiceExit(err, exitcodes.Other))
-				}
-				// Fatal is the level, not the outcome: the mount goes on, and -q must not
-				// hide that part of it is unreadable.
-				tlog.Fatal.Printf("Key-ring index %d could not be unwrapped (%v). Every file, directory, "+
-					"symlink and xattr value written under that key fails in this mount until it is "+
-					"remounted; the ctlsock Status command lists the affected indices.", idx, err)
-				ks.holes = append(ks.holes, idx)
-				continue
-			}
-		}
 		// cryptocore HKDF-derives and caches the EME/content keys, so the master key is no
 		// longer needed in memory once the core exists.
 		core := cryptocore.New(key, backend, ivBits)
-		for i := range key {
-			key[i] = 0
-		}
+		clear(key)
 		ks.aeads[idx] = core.AEADCipher
 		ks.emeCiphers[idx] = core.EMECipher
 		if idx == activeIdx {
@@ -627,98 +581,82 @@ func buildKeySets(kr *configfile.KeyRing, freshKey []byte, backend cryptocore.AE
 }
 
 // keyServiceExit is the exit code for a key-service failure that ends the mount: a refusal is a revocation,
-// or SharedStorageRefused for -sharedstorage, and anything else exits code.
+// or SharedStorageRefused for -sharedstorage, and anything else exits code. Rejected credentials (a 401,
+// or a TLS alert refusing the client certificate) count as a refusal: a restart presents the same
+// credentials, so they exit as revoked, which a systemd unit does not restart, wherever the mount meets
+// them. A first mount meets them on generate or unwrap, before its first heartbeat.
 func keyServiceExit(err error, code int) int {
 	switch {
 	case errors.Is(err, tkc.ErrSharedStorageRefused):
 		return exitcodes.SharedStorageRefused
-	case errors.Is(err, tkc.ErrDenied):
+	case errors.Is(err, tkc.ErrDenied), tkc.CredentialsRejected(err):
 		return exitcodes.Revoked
 	}
 	return code
 }
 
-// generateInitialDataKey mints the data key for a freshly initialized filesystem and publishes it as
-// the ring's entry 0, with the root gocryptfs.diriv. It returns the plaintext, or nil when another
-// mount won entry 0 and keyRing now holds that mount's entry instead.
+// generateInitialDataKey mints the data key for a freshly initialized filesystem, persists it in
+// keyRing and returns its plaintext. It also writes the root gocryptfs.diriv, which needs the ring
+// index and so cannot be written by -init.
 func generateInitialDataKey(args *argContainer, keyRing *configfile.KeyRing, plaintextNames, deterministicNames bool) []byte {
-	if stray := cipherdirStray(args); stray != "" {
-		// A peer that wins entry 0 publishes it before it serves, so its payload implies entry 0.
-		if _, err := keyRing.Refresh(); err != nil {
-			exitcodes.Exit(err)
-		}
-		if len(keyRing.Keys) > 0 {
-			return nil
-		}
-		tlog.Fatal.Printf("Cipherdir %q contains %q but there is no key ring; refusing to generate a new key over existing data",
-			args.cipherdir, stray)
-		os.Exit(exitcodes.CipherDir)
-	}
+	ensureCipherdirFresh(args)
 	dk, err := tkc.DataKey().GenerateTKFSDataKey()
 	if err != nil {
 		tlog.Fatal.Printf("Failed to generate the initial data key: %v", err)
-		os.Exit(keyServiceExit(err, exitcodes.Other))
+		os.Exit(outageExit(err))
 	}
-	// Before the ring: once entry 0 is on disk, no later mount comes back here to write it.
+	idx, err := keyRing.Append(configfile.KeyRingEntry{
+		KeyID:      dk.KeyID,
+		Ciphertext: dk.Ciphertext,
+		CreatedAt:  dk.CreatedAt,
+	})
+	if err != nil {
+		tlog.Fatal.Printf("Failed to add the initial data key to the key ring: %v", err)
+		os.Exit(exitcodes.Other)
+	}
+	// Before the ring: once a ring is on disk, no later mount comes back here to write it.
 	if !plaintextNames {
-		if err := publishRootDirIV(args, deterministicNames); err != nil {
+		if err := writeRootDirIV(args.cipherdir, idx, deterministicNames); err != nil {
 			tlog.Fatal.Printf("Failed to create the root %s: %v", nametransform.DirIVFilename, err)
 			os.Exit(exitcodes.Init)
 		}
 	}
 	// Persisted before use: nothing may be encrypted under a key that is not recoverable from disk.
-	won, err := keyRing.Publish(0, configfile.KeyRingEntry{
-		KeyID:      dk.KeyID,
-		Ciphertext: dk.Ciphertext,
-		CreatedAt:  dk.CreatedAt,
-	}, args._mountID)
-	if err != nil {
+	if err := keyRing.WriteFile(); err != nil {
 		tlog.Fatal.Printf("Failed to persist the initial key-ring entry: %v", err)
 		os.Exit(exitcodes.WriteConf)
 	}
-	if won {
-		return dk.Plaintext
-	}
-	// Its KEK is left orphaned in the key service, as a retried mint's already is.
-	clear(dk.Plaintext)
-	tlog.Info.Printf("Another mount initialized this filesystem first; using its key")
-	if _, err := keyRing.Refresh(); err != nil {
-		exitcodes.Exit(err)
-	}
-	return nil
+	return dk.Plaintext
 }
 
-// publishRootDirIV creates the cipherdir root's gocryptfs.diriv, stamped with index 0, unless another
-// first mount already did. The diriv does not depend on the key, so either mount's serves both.
-func publishRootDirIV(args *argContainer, deterministicNames bool) error {
-	path := filepath.Join(args.cipherdir, nametransform.DirIVFilename)
-	for attempt := 0; attempt < 2; attempt++ {
-		_, err := configfile.PublishExclusive(path, nametransform.DirIVRecord(0, deterministicNames),
-			nametransform.DirIVPerms, configfile.KeyRingDir(args.cipherdir), args._mountID)
-		if err != nil {
-			return err
-		}
-		record, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		_, keyIdx, err := nametransform.CheckDirIVRecord(record, deterministicNames)
-		if err == nil && keyIdx == 0 {
-			return nil
-		}
-		// What a crashed earlier first mount left half-written; no name depends on it yet.
-		tlog.Info.Printf("Replacing a malformed root %s (%v)", nametransform.DirIVFilename, err)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+// writeRootDirIV creates and syncs gocryptfs.diriv in the cipherdir root, stamped with keyIdx. A
+// leftover one is discarded first: no ring existed, so no name on disk depends on the old IV.
+func writeRootDirIV(cipherdir string, keyIdx uint16, deterministicNames bool) error {
+	// Open cipherdir (following symlinks)
+	dirfd, err := syscall.Open(cipherdir, syscall.O_DIRECTORY|syscallcompat.O_PATH, 0)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("the root %s stays malformed", nametransform.DirIVFilename)
+	defer syscall.Close(dirfd)
+	syscallcompat.Unlinkat(dirfd, nametransform.DirIVFilename, 0)
+	if err := nametransform.WriteDirIVAt(dirfd, keyIdx, deterministicNames); err != nil {
+		return err
+	}
+	fd, err := syscallcompat.Openat(dirfd, nametransform.DirIVFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	return syscall.Fsync(fd)
 }
 
-// cipherdirStray returns a name in the cipherdir other than those a first mount may find there: the
-// config, the key ring and the root diriv. With no key ring, one means the ring was deleted or the
-// cipherdir restored or tampered with, and a fresh key would leave that data undecryptable.
-func cipherdirStray(args *argContainer) string {
+// ensureCipherdirFresh refuses to mint a new key over existing data: a missing key ring is only
+// legitimate while the cipherdir still holds nothing but the files a first mount is allowed to find
+// there — the config -init wrote, and whatever a previous first mount got as far as creating.
+// Encrypted payload with no key ring means the ring was deleted, the cipherdir was restored from a
+// pre-first-mount backup, or it was tampered with — generating a fresh key would leave the existing
+// files permanently undecryptable while new writes silently succeed, so fail closed instead.
+func ensureCipherdirFresh(args *argContainer) {
 	entries, err := os.ReadDir(args.cipherdir)
 	if err != nil {
 		tlog.Fatal.Printf("Cannot list cipherdir: %v", err)
@@ -726,12 +664,14 @@ func cipherdirStray(args *argContainer) string {
 	}
 	for _, e := range entries {
 		switch e.Name() {
-		case configfile.ConfDefaultName, configfile.KeyRingFileName, nametransform.DirIVFilename:
+		case configfile.ConfDefaultName, configfile.KeyRingFileName,
+			configfile.KeyRingTmpFileName, nametransform.DirIVFilename:
 			continue
 		}
-		return e.Name()
+		tlog.Fatal.Printf("Cipherdir %q contains %q but there is no key ring; refusing to generate a new key over existing data",
+			args.cipherdir, e.Name())
+		os.Exit(exitcodes.CipherDir)
 	}
-	return ""
 }
 
 type RootInoer interface {
@@ -740,8 +680,8 @@ type RootInoer interface {
 
 // initGoFuse calls into go-fuse to mount `rootNode` on `args.mountpoint`.
 // The mountpoint is ready to use when the functions returns.
-// On error, it calls os.Exit and does not return.
-func initGoFuse(rootNode fs.InodeEmbedder, args *argContainer) *fuse.Server {
+// On error, it calls beforeExit, if any, then os.Exit, and does not return.
+func initGoFuse(rootNode fs.InodeEmbedder, args *argContainer, beforeExit func()) *fuse.Server {
 	var fuseOpts *fs.Options
 	sec := time.Second
 	if args.sharedstorage {
@@ -780,6 +720,9 @@ func initGoFuse(rootNode fs.InodeEmbedder, args *argContainer) *fuse.Server {
 		// Attempt to directly call mount(2) before trying fusermount. This means we
 		// can do without fusermount if running as root.
 		DirectMount: true,
+		// A handler panic crashes the mount, as before go-fuse 2.11, instead of answering EIO and serving
+		// on with whatever state the panic left behind.
+		PanicHandler: func(r any) fuse.Status { panic(r) },
 	}
 
 	mOpts := &fuseOpts.MountOptions
@@ -863,11 +806,14 @@ func initGoFuse(rootNode fs.InodeEmbedder, args *argContainer) *fuse.Server {
 		}
 	}
 
-	srv, err := fs.Mount(args.mountpoint, rootNode, fuseOpts)
+	srv, err := mountGated(args.mountpoint, rootNode, fuseOpts, args._keyGate)
 	if err != nil {
 		tlog.Fatal.Printf("fs.Mount failed: %s", strings.TrimSpace(err.Error()))
 		if runtime.GOOS == "darwin" {
 			tlog.Info.Printf("Maybe you should run: /Library/Filesystems/osxfuse.fs/Contents/Resources/load_osxfuse")
+		}
+		if beforeExit != nil {
+			beforeExit()
 		}
 		os.Exit(exitcodes.FuseNewServer)
 	}
@@ -923,10 +869,17 @@ func unmount(srv *fuse.Server, mountpoint string) {
 		if runtime.GOOS == "linux" {
 			// MacOSX does not support lazy unmount
 			tlog.Info.Printf("Trying lazy unmount")
-			cmd := exec.Command("fusermount", "-u", "-z", mountpoint)
+			fusermountPath, err := getFusermountPath()
+			if err != nil {
+				tlog.Warn.Printf("lazy unmount failed: %v", err)
+				return
+			}
+			cmd := exec.Command(fusermountPath, "-u", "-z", mountpoint)
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
-			cmd.Run()
+			if err := cmd.Run(); err != nil {
+				tlog.Info.Printf("lazy unmount failed: %v", err)
+			}
 		}
 	}
 }
@@ -940,4 +893,68 @@ func loadConfig(args *argContainer) (cf *configfile.ConfFile, err error) {
 		return nil, err
 	}
 	return cf, nil
+}
+
+// openKeyRing loads the config, which names the key service, and locks the key ring, exiting on
+// failure. The wait covers the previous mount of this filesystem, which exits once it has reported its unmount.
+func openKeyRing(args *argContainer) (*configfile.ConfFile, *os.File) {
+	cf, err := loadConfig(args)
+	if err != nil {
+		exitcodes.Exit(err)
+	}
+	if err := checkMockKMS(cf.MockKMS, args.mockKMS); err != nil {
+		tlog.Fatal.Printf("%v", err)
+		os.Exit(exitcodes.Usage)
+	}
+	ringLock, err := configfile.LockKeyRing(args.config, unmountReportBudget+time.Second)
+	if errors.Is(err, configfile.ErrKeyRingInUse) {
+		tlog.Fatal.Printf("%s is already mounted by another TKFS process", args.cipherdir)
+		os.Exit(exitcodes.AlreadyMounted)
+	} else if err != nil {
+		// A read-only mount never writes the ring.
+		if !args.ro {
+			tlog.Fatal.Printf("Cannot lock the key ring: %v", err)
+			os.Exit(exitcodes.Other)
+		}
+		tlog.Warn.Printf("Cannot lock the key ring, so a second mount of this filesystem would not be refused: %v", err)
+	}
+	return cf, ringLock
+}
+
+// connectKeyService connects to cf's key service without an identity, which initFuseFrontend adopts
+// from the key ring.
+func connectKeyService(args *argContainer, cf *configfile.ConfFile) {
+	security.Memlock()
+	tkc.Connect(cf.GatewayHost, args.gatewayCertDir, cf.NodeID, cf.MockKMS, cf.MockAWS, cf.IsSearch, args.sharedstorage)
+}
+
+func getFusermountPath() (path string, err error) {
+	path, err = exec.LookPath("fusermount3")
+	if err == nil {
+		return path, nil
+	}
+
+	path, err = exec.LookPath("fusermount")
+	if err == nil {
+		return path, nil
+	}
+
+	return "", fmt.Errorf("fusermount binary not found: %v", err)
+}
+
+// checkMockKMS refuses to mount a filesystem whose config selects the mock key store unless the mount
+// command asks for it too. The mock keeps plaintext KEKs in a local file and has no heartbeat or
+// revocation, so a production mount must never land on it because of a field in gocryptfs.conf alone,
+// whether it was created with -mock-kms or edited afterwards.
+func checkMockKMS(configMock, flagMock bool) error {
+	if !configMock {
+		return nil
+	}
+	if !flagMock {
+		return errors.New("this filesystem uses the mock key store, which is for development only: it keeps " +
+			"plaintext keys on local disk and has no revocation. Pass -mock-kms to mount it anyway")
+	}
+	// Info, not Warn: -wpanic turns a warning into a panic, and every test mount uses the mock.
+	tlog.Info.Printf("Mounting with the mock key store: for development only, with no revocation")
+	return nil
 }

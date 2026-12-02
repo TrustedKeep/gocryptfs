@@ -1,17 +1,22 @@
 package test_helpers
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rfjakob/gocryptfs/v2/internal/configfile"
 )
 
 // gocryptfs may hold up to maxCacheFds open for caching
@@ -27,8 +32,6 @@ type mountInfo struct {
 	Pid int
 	// List of open FDs of the running gocrypts process. Set by Mount().
 	Fds []string
-	// Closed once the gocryptfs process has exited. Set by Mount().
-	Exited <-chan error
 }
 
 // Mount CIPHERDIR "c" on PLAINDIR "p"
@@ -42,6 +45,11 @@ func Mount(c string, p string, showOutput bool, extraArgs ...string) error {
 	// after, so a test that wants the endpoint can pass its own -health-check-port and win.
 	args := []string{"-q", "-wpanic", "-nosyslog", "-fg", "-health-check-port=-1", fmt.Sprintf("-notifypid=%d", os.Getpid())}
 	args = append(args, extraArgs...)
+	// A mock-key-store filesystem only mounts with -mock-kms (see checkMockKMS), and most tests create
+	// theirs with the mock, so add it for them rather than at every call site.
+	if usesMockKMS(c) && !slices.ContainsFunc(extraArgs, func(a string) bool { return strings.HasPrefix(strings.TrimLeft(a, "-"), "mock-kms") }) {
+		args = append(args, "-mock-kms")
+	}
 	if _, isset := os.LookupEnv("FUSEDEBUG"); isset {
 		fmt.Println("FUSEDEBUG is set, enabling -fusedebug")
 		args = append(args, "-fusedebug")
@@ -93,7 +101,6 @@ func Mount(c string, p string, showOutput bool, extraArgs ...string) error {
 	// Wait for exit or usr1
 	go func() {
 		chanExit <- cmd.Wait()
-		close(chanExit)
 	}()
 	select {
 	case err := <-chanExit:
@@ -105,7 +112,7 @@ func Mount(c string, p string, showOutput bool, extraArgs ...string) error {
 	}
 
 	// Save PID and open FDs
-	MountInfo[p] = mountInfo{pid, ListFds(pid, ""), chanExit}
+	MountInfo[p] = mountInfo{pid, ListFds(pid, "")}
 	return nil
 }
 
@@ -160,7 +167,6 @@ func UnmountErr(dir string) (err error) {
 	var fdsNow []string
 	pid := MountInfo[dir].Pid
 	fds := MountInfo[dir].Fds
-	exited := MountInfo[dir].Exited
 	if pid <= 0 && runtime.GOOS == "linux" {
 		// The FD leak check only works on Linux.
 		fmt.Printf("UnmountErr: %q was not found in MountInfo, cannot check for FD leaks\n", dir)
@@ -193,14 +199,6 @@ func UnmountErr(dir string) (err error) {
 		cmd.Stderr = os.Stderr
 		err = cmd.Run()
 		if err == nil {
-			// The process still writes to the cipherdir after the unmount returns.
-			if exited != nil {
-				select {
-				case <-exited:
-				case <-time.After(10 * time.Second):
-					return fmt.Errorf("gocryptfs pid=%d dir=%q did not exit within 10s of unmount", pid, dir)
-				}
-			}
 			if len(fdsNow) > len(fds)+maxCacheFds {
 				return fmt.Errorf("fd leak in gocryptfs process? pid=%d dir=%q, fds:\nold=%v \nnew=%v", pid, dir, fds, fdsNow)
 			}
@@ -274,4 +272,15 @@ func ListFds(pid int, prefix string) []string {
 	}
 	out = append(out, fmt.Sprintf("(filtered: %s)", strings.Join(filtered, ", ")))
 	return out
+}
+
+// usesMockKMS reports whether the filesystem in cipherdir c was created with the mock key store,
+// reading its default config file.
+func usesMockKMS(c string) bool {
+	data, err := os.ReadFile(filepath.Join(c, configfile.ConfDefaultName))
+	if err != nil {
+		return false
+	}
+	var cf struct{ MockKMS bool }
+	return json.Unmarshal(data, &cf) == nil && cf.MockKMS
 }

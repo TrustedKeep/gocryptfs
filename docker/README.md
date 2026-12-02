@@ -14,8 +14,9 @@ checkout; each is tagged `:local_dev`, which the stack runs:
   `docker/README.md`;
 - keep, with keep's `docker/build_images.sh`.
 
-`build.sh` builds the `tkfs-mount:local_dev` image from this checkout, in the same ECR builder and runner
-images as gatehouse, so it needs the same ECR login. Like gatehouse's `build_images.sh`, it reaches the private
+`build.sh` builds the `tkfs-mount:local_dev` image from this checkout in ECR's
+`trustedkeep/builder:<go.mod major.minor>` and `trustedkeep/runner:latest`, so it needs the same ECR login
+as gatehouse. Like gatehouse's `build_images.sh`, it reaches the private
 TrustedKeep modules through your SSH agent, or `GH_TOKEN` when that is set. `certs.sh` and `mount.sh` run it
 for you; it uses the build cache, so a rebuild with no change takes seconds.
 
@@ -28,8 +29,8 @@ In gatehouse's `docker/`:
 docker compose up -V --force-recreate --remove-orphans -d --wait
 ```
 
-This `up` recreates keep and so loses every KEK: run it again only after `docker compose down -v` here, and
-resume a stopped stack with the `up` under [Stop](#stop).
+This `up` recreates keep and so loses every KEK, so `mount.sh -k` cannot mount a filesystem made before it.
+Resume a stopped stack with the `up` under [Stop](#stop).
 
 Here:
 
@@ -38,6 +39,9 @@ Here:
 ./mount.sh a              # as tkfs_host1, in its own terminal
 ./mount.sh b tkfs_host2
 ```
+
+Mounts fail until `tkfs_ca.crt` is a TKFS trusted CA and each mount's DN is allowed: see
+[TESTING.md](TESTING.md) steps 2 and 4, and allow `CN=tkfs_host2,O=TK-DEV` too for **b**.
 
 `certs.sh` takes the stack certs from the gatehouse checkout under your GOPATH. When the stack runs from
 another checkout or a worktree, set `STACK_CERTS` to that `docker/certs` directory. Rerun it after the
@@ -48,9 +52,10 @@ certificate.
 
 ## Mounts
 
-`mount.sh <name> [cert]` mounts one filesystem, which is one TKFS instance, in its own container,
-`tkfs-<name>`. The cert is a directory under `certs/`, `tkfs_host1` by default. The filesystem is initialized
-on first use with `-mock-aws` and kept in the `tkfs_state` volume.
+`mount.sh [-k] <name> [cert]` mounts one filesystem, which is one TKFS instance, in its own container,
+`tkfs-<name>`. The cert is a directory under `certs/`, `tkfs_host1` by default. Each mount initializes a fresh
+filesystem with `-mock-aws`, replacing the name's earlier one; that is a new instance, so the earlier one stays
+on **Instances**. `-k` mounts the earlier filesystem instead. Filesystems live in the `tkfs_state` volume.
 
 - Ctrl-C or `docker stop tkfs-<name>` unmounts it, and a refused mount exits 33.
 - Closing the terminal leaves the mount running, so stop it with `docker stop tkfs-<name>` before mounting
@@ -59,7 +64,7 @@ on first use with `-mock-aws` and kept in the `tkfs_state` volume.
 - Mounts join the stack's `gw_gw` network. The AWS variant of the stack has only `gw_default`, so set
   `STACK_NETWORK=gw_default` for it.
 - `GATEWAY` sets the data-key listener a new filesystem is initialized with, `gateway:7083` by default
-  (`gateway2:7083` for the second cluster). It is stored in that filesystem's `gocryptfs.conf`, so later
+  (`gateway2:7083` for the second cluster). It is stored in that filesystem's `gocryptfs.conf`, so `-k`
   mounts ignore it.
 
 Certs in `certs/`:
@@ -116,5 +121,5 @@ docker compose down -v     # here, which removes the tkfs_state volume
 docker compose down -v     # in gatehouse's docker/
 ```
 
-The stack's `down -v` deletes keep's data, including every filesystem's KEK, so the filesystems in
-`tkfs_state` can never be mounted again. Remove them along with it.
+The stack's `down -v` deletes keep's data, including every filesystem's KEK, so `mount.sh -k` can never
+mount the filesystems in `tkfs_state` again. Remove them along with it.

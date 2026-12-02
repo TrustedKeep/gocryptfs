@@ -75,7 +75,7 @@ func TestGatewayConnectorProvesItsMachine(t *testing.T) {
 	g.identity.adopt("instance-1")
 	_, _ = g.GenerateTKFSDataKey()
 	_, _ = g.UnwrapTKFSDataKey("instance-1", []byte("c"))
-	_, _ = g.Heartbeat(0, testCreatedAt)
+	_, _ = g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt)
 
 	want := awsidentity.Mock()
 	for name, got := range map[string]*model.TKFSIdentityProof{"generate": gen.Identity, "unwrap": unw.Identity, "heartbeat": hb.Identity} {
@@ -85,14 +85,14 @@ func TestGatewayConnectorProvesItsMachine(t *testing.T) {
 	}
 }
 
-// writeCertDir writes a self-signed client cert, its key and itself as the CA, as -gateway-cert-dir holds.
-func writeCertDir(t *testing.T) string {
+// testClientCert returns a self-signed client cert for cn and its key, both PEM; the cert doubles as its CA.
+func testClientCert(t *testing.T, cn string) (certPEM, keyPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "tkfs-test"},
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -102,11 +102,18 @@ func writeCertDir(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+}
+
+// writeCertDir writes a self-signed client cert, its key and itself as the CA, as -gateway-cert-dir holds.
+func writeCertDir(t *testing.T) string {
+	t.Helper()
+	certPEM, keyPEM := testClientCert(t, "tkfs-test")
 	dir := t.TempDir()
 	for name, data := range map[string][]byte{
 		gatewayCertFile: certPEM,
-		gatewayKeyFile:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		gatewayKeyFile:  keyPEM,
 		gatewayCAFile:   certPEM,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
@@ -151,7 +158,7 @@ func TestGatewayConnectorReportsSharedStorage(t *testing.T) {
 		g.identity.adopt("instance-1")
 		_, _ = g.GenerateTKFSDataKey()
 		_, _ = g.UnwrapTKFSDataKey("instance-1", []byte("c"))
-		_, _ = g.Heartbeat(0, testCreatedAt)
+		_, _ = g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt)
 
 		for _, path := range []string{gatewayGeneratePath, gatewayUnwrapPath, gatewayHeartbeatPath} {
 			if got, ok := sent[path]; !ok || got != want {

@@ -49,10 +49,10 @@ type argContainer struct {
 	_configCustom bool
 	// _ctlsockFd stores the control socket file descriptor (ctlsock stores the path)
 	_ctlsockFd net.Listener
-	// _mountID names this process's files in the key ring.
-	_mountID string
 	// _forceOwner is, if non-nil, a parsed, validated Owner (as opposed to the string above)
 	_forceOwner *fuse.Owner
+	// _keyGate, if non-nil, suspends file operations while the key service does not vouch for this mount
+	_keyGate *keyGate
 
 	healthCheckPort int
 	// tk specific options
@@ -229,7 +229,7 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 		"successful mount - used internally for daemonization")
 
 	flagSet.DurationVar(&args.idle, "i", 0, "Alias for -idle")
-	flagSet.DurationVar(&args.idle, "idle", 0, "Auto-unmount after specified idle duration (ignored in reverse mode). "+
+	flagSet.DurationVar(&args.idle, "idle", 0, "Auto-unmount after specified idle duration. "+
 		"Durations are specified like \"500s\" or \"2h45m\". 0 means stay mounted indefinitely.")
 
 	var dummyString string

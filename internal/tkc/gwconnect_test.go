@@ -218,7 +218,7 @@ func TestGatewayConnectorSharedStorageRefusal(t *testing.T) {
 
 	g := newTestGWConnector(ts, "node-1")
 	g.identity.adopt("instance-1")
-	_, err := g.Heartbeat(0, testCreatedAt)
+	_, err := g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt)
 	if !errors.Is(err, ErrSharedStorageRefused) || !errors.Is(err, ErrDenied) {
 		t.Errorf("409 = %v, want ErrSharedStorageRefused, which is also ErrDenied", err)
 	}
@@ -263,27 +263,26 @@ func TestGatewayConnectorHeartbeat(t *testing.T) {
 	defer ts.Close()
 
 	g := newTestGWConnector(ts, "node-1")
-	g.mountID = "mount-1"
 	g.identity.adopt("instance-1")
 
-	resp, err := g.Heartbeat(7, testCreatedAt)
+	resp, err := g.Heartbeat(model.TKFSEventMount, 7, testCreatedAt)
 	if err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
-	if got.NodeID != "node-1" || got.MountID != "mount-1" || got.KekID != "instance-1" || got.KeyIdx != 7 ||
-		!got.KeyCreatedAt.Equal(testCreatedAt) {
-		t.Errorf("request = %+v, want the node, mount, instance, key-ring index and key stamp", got)
+	if got.NodeID != "node-1" || got.KekID != "instance-1" || got.KeyIdx != 7 || !got.KeyCreatedAt.Equal(testCreatedAt) ||
+		got.Event != model.TKFSEventMount {
+		t.Errorf("request = %+v, want the node, instance, key-ring index, key stamp and event", got)
 	}
 	if resp.Command != model.TKFSCommandRekey {
 		t.Errorf("response = %+v, want the command passed through", resp)
 	}
 
 	status = http.StatusForbidden
-	if _, err := g.Heartbeat(0, testCreatedAt); !errors.Is(err, ErrDenied) {
+	if _, err := g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt); !errors.Is(err, ErrDenied) {
 		t.Errorf("403 error = %v, want one wrapping ErrDenied", err)
 	}
 	status = http.StatusServiceUnavailable
-	if _, err := g.Heartbeat(0, testCreatedAt); err == nil {
+	if _, err := g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt); err == nil {
 		t.Error("503 must be an error")
 	} else if errors.Is(err, ErrDenied) || errors.Is(err, ErrNotImplemented) {
 		t.Errorf("503 must read as a plain outage: %v", err)
@@ -292,7 +291,7 @@ func TestGatewayConnectorHeartbeat(t *testing.T) {
 	// rather than counting it as an outage, since a missing route never comes back.
 	for _, code := range []int{http.StatusNotFound, http.StatusNotImplemented} {
 		status = code
-		_, err := g.Heartbeat(0, testCreatedAt)
+		_, err := g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt)
 		if !errors.Is(err, ErrNotImplemented) {
 			t.Errorf("%d error = %v, want one wrapping ErrNotImplemented", code, err)
 		}
@@ -348,9 +347,11 @@ func TestGatewayConnectorLoadRejectsEmptyCA(t *testing.T) {
 	}
 }
 
-// A first generate goes out with an empty KekID, which asks the gateway to mint a KEK. The
-// connector does not adopt the minted id itself: a mount adopts it only after winning the ring's entry 0.
-func TestGatewayConnectorLeavesTheMintedIdentityToTheCaller(t *testing.T) {
+// A cipherdir that has never mounted has no identity, so its first generate must go out with an empty
+// KekID — that is what asks the gateway to mint a KEK — and the connector must then adopt the
+// returned KeyID as its identity. Without the adoption, the heartbeat would register the instance as ""
+// and every blocklist entry naming it would be inert.
+func TestGatewayConnectorAdoptsTheMintedIdentity(t *testing.T) {
 	var gen model.TKFSDataKeyGenerateRequest
 	var beat model.TKFSHeartbeatRequest
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -382,13 +383,10 @@ func TestGatewayConnectorLeavesTheMintedIdentityToTheCaller(t *testing.T) {
 	if gen.KekID != "" {
 		t.Errorf("first generate sent KekID = %q, want empty so the gateway mints one", gen.KekID)
 	}
-	if got := g.identity.get(); got != "" {
-		t.Fatalf("identity after mint = %q, want none until the caller adopts it", got)
+	if got := g.identity.get(); got != "kek-minted" {
+		t.Fatalf("identity after mint = %q, want kek-minted", got)
 	}
-	if err := g.AdoptIdentity("kek-minted"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Heartbeat(1, testCreatedAt); err != nil {
+	if _, err := g.Heartbeat(model.TKFSEventNone, 1, testCreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	if beat.KekID != "kek-minted" {
@@ -423,5 +421,20 @@ func TestGatewayConnectorRejectsAnUnstampedKey(t *testing.T) {
 	}
 	if got := g.identity.get(); got != "" {
 		t.Errorf("identity = %q after a refused mint, want none", got)
+	}
+}
+
+// A gateway 5xx whose body quotes an upstream TLS failure is an outage, not this instance's
+// credentials being rejected: only a failed request is checked for a TLS alert.
+func TestGatewayErrorBodyIsNotACredentialRejection(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "dial keep: remote error: tls: bad certificate", http.StatusBadGateway)
+	}))
+	defer ts.Close()
+	g := newTestGWConnector(ts, "node-1")
+	g.identity.adopt("instance-1")
+	_, err := g.Heartbeat(model.TKFSEventNone, 0, testCreatedAt)
+	if err == nil || CredentialsRejected(err) {
+		t.Errorf("err = %v, want an outage, not a credential rejection", err)
 	}
 }
