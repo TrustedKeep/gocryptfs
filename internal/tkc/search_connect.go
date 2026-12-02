@@ -337,8 +337,8 @@ func (s *searchConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
 	if err != nil {
 		return TKFSDataKey{}, fmt.Errorf("search generate: %w", err)
 	}
-	// On a mint this is where the filesystem learns who it is; on a rotation the id is the one we sent.
-	if err := s.identity.adopt(out.KeyID); err != nil {
+	// A rotation must come back under the KEK it named; a mint's id is adopted by the caller.
+	if err := s.identity.check(out.KeyID); err != nil {
 		clear(dek)
 		return TKFSDataKey{}, fmt.Errorf("search generate: %w", err)
 	}

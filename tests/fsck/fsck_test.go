@@ -3,7 +3,6 @@ package fsck
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"syscall"
 	"testing"
@@ -14,8 +13,8 @@ import (
 	"github.com/rfjakob/gocryptfs/v2/tests/test_helpers"
 )
 
-func runFsck(t *testing.T, cDir string) int {
-	cmd := exec.Command(test_helpers.GocryptfsBinary, "-fsck", "-mock-kms", cDir)
+func runFsck(t *testing.T, cDir string, extra ...string) int {
+	cmd := exec.Command(test_helpers.GocryptfsBinary, append(append([]string{"-fsck", "-mock-kms"}, extra...), cDir)...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return test_helpers.ExtractCmdExitCode(cmd.Run())
@@ -38,13 +37,26 @@ func TestFsckTKFS(t *testing.T) {
 // TestFsckRefusesAMountedFilesystem holds the ring lock as a mount does; fsck must not run under it.
 func TestFsckRefusesAMountedFilesystem(t *testing.T) {
 	cDir := test_helpers.InitFS(t)
-	lock, err := configfile.LockKeyRing(filepath.Join(cDir, configfile.ConfDefaultName), 0)
+	lock, err := configfile.LockKeyRing(cDir, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
 	if code := runFsck(t, cDir); code != exitcodes.AlreadyMounted {
 		t.Fatalf("fsck exited %d, want %d", code, exitcodes.AlreadyMounted)
+	}
+}
+
+// fsck takes the cipherdir exclusively even with -sharedstorage, so -sharedstorage mounts refuse it too.
+func TestFsckRefusesASharedMount(t *testing.T) {
+	cDir := test_helpers.InitFS(t)
+	lock, err := configfile.LockKeyRing(cDir, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if code := runFsck(t, cDir, "-sharedstorage"); code != exitcodes.AlreadyMounted {
+		t.Fatalf("fsck -sharedstorage exited %d, want %d", code, exitcodes.AlreadyMounted)
 	}
 }
 
