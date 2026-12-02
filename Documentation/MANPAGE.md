@@ -19,9 +19,6 @@ SYNOPSIS
 #### Unmount
 `fusermount -u MOUNTPOINT`
 
-#### Change password
-`gocryptfs -passwd [OPTIONS] CIPHERDIR`
-
 #### Check consistency
 `gocryptfs -fsck [OPTIONS] CIPHERDIR`
 
@@ -71,22 +68,10 @@ There is no key material to strip: the wrapped data key lives in the separate
 #### -init
 Initialize encrypted directory.
 
-#### -passwd
-Change the password. Will ask for the old password, check if it is
-correct, and ask for a new one.
-
-This can be used together with `-masterkey` if
-you forgot the password but know the master key. Note that without the
-old password, gocryptfs cannot tell if the master key is correct and will
-overwrite the old one without mercy. It will, however, create a backup copy
-of the old config file as `gocryptfs.conf.bak`. Delete it after
-you have verified that you can access your files with the
-new password.
-
 #### -speed
-Run crypto speed test. Benchmark Go's built-in GCM against OpenSSL
-(if available). The library that will be selected on "-openssl=auto"
-(the default) is marked as such.
+Run crypto speed test. Benchmark Go's built-in AES-GCM, the default content
+cipher, against XChaCha20-Poly1305 (see `-xchacha`). AES-GCM is marked as the
+one selected by default.
 
 #### -version
 Print version and exit. The output contains three fields separated by ";".
@@ -100,12 +85,6 @@ INIT OPTIONS
 
 Available options for `-init` are listed below. Usually, you don't need any.
 Defaults are fine.
-
-#### -aessiv
-Use the AES-SIV encryption mode. This is slower than AES-GCM but is
-secure with deterministic nonces.
-
-Run `gocryptfs -speed` to find out if and how much slower.
 
 #### -deterministic-names
 Disable file name randomisation. This can prevent sync conflicts when
@@ -312,8 +291,8 @@ the directories. Example:
 #### -longnames
 Store names that are longer than 175 bytes in extra files (default true).
 
-This flag is only useful when recovering very old gocryptfs filesystems (gocryptfs v0.8 and earlier)
-using "-masterkey". It is ignored (stays at the default) otherwise.
+Upstream uses this flag only to recover very old filesystems (gocryptfs v0.8 and earlier) with
+`-masterkey`, which this fork does not have. It has no effect here, and is kept for upstream parity.
 
 #### -nodev
 See `-dev, -nodev`.
@@ -396,24 +375,6 @@ and an unwritable cipherdir. Before mounting, the same failures end the mount
 Mount the filesystem read-write (`-rw`, default) or read-only (`-ro`).
 If both are specified, `-ro` takes precedence.
 
-#### -serialize_reads
-The kernel usually submits multiple concurrent reads to service
-userspace requests and kernel readahead. gocryptfs serves them
-concurrently and in arbitrary order. On backing storage that performs
-poorly for concurrent or out-of-order reads (like Amazon Cloud Drive),
-this behavior can cause very slow read speeds.
-
-The `-serialize_reads`
-option does two things: (1) reads will be submitted one-by-one (no
-concurrency) and (2) gocryptfs tries to order the reads by file
-offset order.
-
-The ordering requires gocryptfs to wait a certain time before
-submitting a read. The serialization introduces extra locking.
-These factors will limit throughput to below 70MB/s.
-
-For more details visit https://github.com/rfjakob/gocryptfs/issues/92 .
-
 #### -sharedstorage
 Enable work-arounds so gocryptfs works better when the backing
 storage directory is concurrently accessed by multiple gocryptfs
@@ -468,7 +429,7 @@ don't need any.
 #### -config string
 Use specified config file instead of `CIPHERDIR/gocryptfs.conf`.
 
-Applies to: all actions that use a config file: mount, `-fsck`, `-passwd`, `-info`, `-init`.
+Applies to: all actions that use a config file: mount, `-fsck`, `-info`, `-init`.
 
 #### -cpuprofile string
 Write cpu profile to specified file.
@@ -481,78 +442,12 @@ Enable debug output.
 Applies to: all actions.
 
 #### -extpass CMD [-extpass ARG1 ...]
-Use an external program (like ssh-askpass) for the password prompt.
-The program should return the password on stdout, a trailing newline is
-stripped by gocryptfs. If you just want to read from a password file, see `-passfile`.
+Accepted for compatibility with upstream gocryptfs and ignored. TKFS asks for
+no password: the key service wraps and unwraps the data key, so gocryptfs never
+runs the program. `-extpass` and `-passfile` together still fail with exit
+code 1.
 
-When `-extpass` is specified once, the string argument will be split on spaces.
-For example, `-extpass "md5sum my password.txt"` will be executed as
-`"md5sum" "my" "password.txt"`, which is NOT what you want.
-
-Specify `-extpass` twice or more to use the string arguments as-is.
-For example, you DO want to call `md5sum` like this:
-`-extpass "md5sum" -extpass "my password.txt"`.
-
-If you want to prevent splitting on spaces but don't want to pass arguments
-to your program, use `"--"`, which is accepted by most programs:
-`-extpass "my program" -extpass "--"`
-
-Applies to: all actions that ask for a password.
-
-BUG: In `-extpass -X`, the `-X` will be interpreted as `--X`. Please use
-`-extpass=-X` to prevent that. See **Dash duplication** in the **BUGS** section
-for details.
-
-#### -fido2 DEVICE_PATH
-Use a FIDO2 token to initialize and unlock the filesystem.
-Use `fido2-token -L` to obtain the FIDO2 token device path.
-For linux, **fido2-tools** package is needed.
-
-Applies to: all actions that ask for a password.
-
-#### -fido2-assert-option OPTION
-Options passed to `fido2-assert` with `-t` option.
-This option may be specified multiple times, each time it will add two 
-arguments `-t` `OPTION` to `fido2-assert`.
-See `man fido2-assert` to check supported options.
-
-Examples:
-
-Creating a filesystem with no pin verification:
-
-    gocryptfs -init -fido2 DEVICE_PATH -fido2-assert-option pin=false CIPHERDIR
-
-Creating a filesystem with both user verification and pin verification:
-
-    gocryptfs -init -fido2 DEVICE_PATH -fido2-assert-option uv=true -fido2-assert-option pin=true CIPHERDIR
-
-Creating a filesystem with both user presence and user verification:
-
-    gocryptfs -init -fido2 DEVICE_PATH -fido2-assert-option up=true -fido2-assert-option uv=true CIPHERDIR
-
-
-#### -masterkey string
-Use an explicit master key specified on the command line or, if the special
-value "stdin" is used, read the masterkey from stdin, instead of reading
-the config file and asking for the decryption password.
-
-Note that the command line, and with it the master key, is visible to
-anybody on the machine who can execute "ps -auxwww". Use "-masterkey=stdin"
-to avoid that risk.
-
-The masterkey option is meant as a recovery option for emergencies, such as
-if you have forgotten the password or lost the config file.
-
-Even if a config file exists, it will not be used. All non-standard
-settings have to be passed on the command line, for example
-`-plaintextnames` for a filesystem that was created with that option.
-
-Example: Mount a filesystem that was created using default options:
-
-    gocryptfs -masterkey=6f717d8b-6b5f8e8a-fd0aa206-778ec093-62c5669b-abd229cd-241e00cd-b4d6713d cipher mnt
-    gocryptfs -masterkey=stdin cipher mnt
-
-Applies to: all actions that ask for a password.
+Applies to: all actions.
 
 #### -memprofile string
 Write memory profile to the specified file. This is useful when debugging
@@ -577,77 +472,16 @@ Example:
 
 Applies to: all actions.
 
-#### -openssl bool/"auto"
-Use OpenSSL instead of built-in Go crypto (default "auto"). Using
-built-in crypto is 4x slower unless your CPU has AES instructions and
-you are using Go 1.6+. In mode "auto", gocrypts chooses the faster
-option.
+#### -passfile FILE [-passfile FILE2 ...]
+Accepted for compatibility with upstream gocryptfs and ignored, like
+`-extpass`: gocryptfs never reads the file.
 
 Applies to: all actions.
-
-#### -passfile FILE [-passfile FILE2 ...]
-Read password from the specified plain text file. The file should contain exactly
-one line (do not use binary files!).
-A warning will be printed if there is more than one line, and only
-the first line will be used. A single
-trailing newline is allowed and does not cause a warning.
-
-Pass this option multiple times to read the first line from multiple
-files. They are concatenated for the effective password.
-
-Example:
-
-    echo hello > hello.txt
-    echo world > world.txt
-    gocryptfs -passfile hello.txt -passfile world.txt
-
-The effective password will be "helloworld".
-
-Applies to: all actions that ask for a password.
 
 #### -q, -quiet
 Quiet - silence informational messages.
 
 Applies to: all actions.
-
-#### -scryptn int
-gocryptfs uses *scrypt* for hashing the password when mounting,
-which protects from brute-force attacks.
-
-`-scryptn` controls the *scrypt* cost parameter "N" expressed as scryptn=log2(N).
-Possible values are `-scryptn=10` to `-scryptn=28`, representing N=2^10 to N=2^28.
-
-Setting this to a lower
-value speeds up mounting and reduces its memory needs, but makes
-the password susceptible to brute-force attacks. The default is 16.
-
-The memory usage for *scrypt* during mounting is as follows:
-
-    scryptn     Memory Usage  
-    =======     ============
-    10          1   MiB
-    11          2 
-    12          4 
-    13          8 
-    14          16  
-    15          32  
-    16          64  
-    17          128 
-    18          256 
-    19          512 
-    20          1   GiB
-    21          2 
-    22          4 
-    23          8 
-    24          16  
-    25          32  
-    26          64  
-    27          128 
-    28          256 
-
-Applies to: `-init`, `-passwd`
-
-See also: the benchmarks in the gocryptfs source code in internal/configfile.
 
 #### -trace string
 Write execution trace to file. View the trace using "go tool trace FILE".
@@ -686,13 +520,12 @@ Mount the encrypted filesystem in "/home/joe.crypt" on "/home/joe.plain":
 
 ### fstab
 
-Adding this line to `/etc/fstab` will mount `/tmp/cipher` to `/tmp/plain` on boot, using the
-password in `/tmp/passfile`. Use `sudo mount -av` to test the line without having
+Adding this line to `/etc/fstab` will mount `/tmp/cipher` to `/tmp/plain` on boot. Use `sudo mount -av` to test the line without having
 to reboot. Adjust the gocryptfs path acc. to the output of the command `which gocryptfs`.
 Do use the `nofail` option to prevent an unbootable system if the gocryptfs mount fails (see
 the `-nofail` option for details).
 
-    /tmp/cipher /tmp/plain fuse./usr/local/bin/gocryptfs nofail,allow_other,passfile=/tmp/password 0 0
+    /tmp/cipher /tmp/plain fuse./usr/local/bin/gocryptfs nofail,allow_other 0 0
 
 ENVIRONMENT VARIABLES
 =====================
@@ -818,10 +651,8 @@ EXIT CODES
 0: success  
 6: CIPHERDIR is not an empty directory (on "-init")  
 10: MOUNTPOINT is not an empty directory  
-12: password incorrect  
-22: password is empty (on "-init")  
 23: could not read gocryptfs.conf  
-24: could not write gocryptfs.conf (on "-init" or "-password")  
+24: could not write gocryptfs.conf  
 26: fsck found errors  
 31: the health-check port could not be bound  
 32: the filesystem is already mounted by another gocryptfs process  
@@ -844,19 +675,20 @@ BUGS
 
 gocryptfs v2.1 switched to the `pflag` library for command-line parsing
 to support flags and positional arguments in any order. To stay compatible
-with single-dash long options like `-extpass`, an ugly hack was added:
+with single-dash long options like `-config`, an ugly hack was added:
 The command line is preprocessed, and all single-dash options are converted to
 double-dash.
 
-Unfortunately, this means that in
+Unfortunately, this means that a flag value that starts with a dash is
+converted too: in
 
-    gocryptfs -extpass myapp -extpass -X
+    gocryptfs -fsname -X CIPHERDIR MOUNTPOINT
 
-gocryptfs transforms the `-X` to `--X`, and it will call `myapp --X` as the extpass program.
+gocryptfs transforms the `-X` to `--X`, and names the filesystem `--X`.
 
 Please use
 
-    gocryptfs -extpass myapp -extpass=-X
+    gocryptfs -fsname=-X CIPHERDIR MOUNTPOINT
 
 to work around this bug.
 
