@@ -3,6 +3,7 @@
 package configfile
 
 import (
+	"crypto/fips140"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -212,9 +213,14 @@ func (cf *ConfFile) ContentEncryption() (algo cryptocore.AEADTypeEnum, err error
 	if err := cf.Validate(); err != nil {
 		return cryptocore.AEADTypeEnum{}, err
 	}
+	algo = cryptocore.BackendGoGCM
 	if cf.IsFeatureFlagSet(FlagXChaCha20Poly1305) {
-		return cryptocore.BackendXChaCha20Poly1305, nil
+		algo = cryptocore.BackendXChaCha20Poly1305
 	}
-	// If neither AES-SIV nor XChaCha are selected, we must be using AES-GCM
-	return cryptocore.BackendGoGCM, nil
+	if fips140.Enabled() && !algo.FIPSApproved() {
+		return cryptocore.AEADTypeEnum{}, exitcodes.NewErr(fmt.Sprintf(
+			"this filesystem uses %s, which is not FIPS 140-3 approved, and this binary runs in FIPS mode",
+			algo.Algo), exitcodes.FIPSRefused)
+	}
+	return algo, nil
 }

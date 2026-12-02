@@ -262,7 +262,7 @@ A running mount is never unmounted by the key service (`keygate.go`): an unmount
 | 35 | Before mounting: a gateway requiring binding refused a `-sharedstorage` mount |
 | 36 | Before mounting: the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal |
 
-systemd units should set `RestartPreventExitStatus=33 35`, so a mount that failed to start on an outage (36) restarts and a refusal does not.
+systemd units should set `RestartPreventExitStatus=33 35 37`, so a mount that failed to start on an outage (36) restarts and a refusal does not.
 
 Rotation is forward-only. A data block keeps its key until a write touches it, a directory keeps its name key, and an inode keeps the xattr-name key of its first xattr, so the root directory's names never rotate. Rotation also does not contain a KEK compromise, since one KEK wraps every entry; the answer to that is a new instance.
 

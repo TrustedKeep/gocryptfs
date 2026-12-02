@@ -7,6 +7,7 @@ import (
 	"github.com/TrustedKeep/tkutils/v2/network"
 	_ "github.com/rfjakob/gocryptfs/v2/internal/ensurefds012"
 
+	"crypto/fips140"
 	"fmt"
 	"net"
 	"os"
@@ -256,6 +257,13 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	if len(args.extpass) > 0 && len(args.passfile) != 0 {
 		tlog.Fatal.Printf("The options -extpass and -passfile cannot be used at the same time")
 		os.Exit(exitcodes.Usage)
+	}
+	// The config check (configfile.ContentEncryption) covers a filesystem created with -xchacha;
+	// this covers -init, which would otherwise create one this binary could never mount.
+	if args.xchacha && fips140.Enabled() {
+		tlog.Fatal.Printf("-xchacha selects XChaCha20-Poly1305, which is not FIPS 140-3 approved, " +
+			"and this binary runs in FIPS mode")
+		os.Exit(exitcodes.FIPSRefused)
 	}
 	if args.idle < 0 {
 		tlog.Fatal.Printf("Idle timeout cannot be less than 0")

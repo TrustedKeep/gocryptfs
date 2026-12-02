@@ -4,6 +4,7 @@ package cryptocore
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"log"
 	"runtime"
 
@@ -44,6 +45,12 @@ var BackendGoGCM = AEADTypeEnum{"AES-GCM-256", "Go", 12}
 // "XChaCha20-Poly1305-Go" in gocryptfs -speed.
 var BackendXChaCha20Poly1305 = AEADTypeEnum{"XChaCha20-Poly1305", "Go", chacha20poly1305.NonceSizeX}
 
+// FIPSApproved reports whether the FIPS 140-3 module approves this content cipher. Only AES-GCM
+// is approved: XChaCha20-Poly1305 comes from golang.org/x/crypto, outside the module.
+func (a AEADTypeEnum) FIPSApproved() bool {
+	return a == BackendGoGCM
+}
+
 // CryptoCore is the low level crypto implementation.
 type CryptoCore struct {
 	// EME is used for filename encryption.
@@ -77,6 +84,11 @@ func New(key []byte, aeadType AEADTypeEnum, IVBitLen int) *CryptoCore {
 
 	if len(key) != KeyLen {
 		log.Panicf("Unsupported key length of %d bytes", len(key))
+	}
+	// The CLI and the config refuse a non-approved cipher with a usable error first. This is the
+	// backstop: nothing builds a non-approved cipher in FIPS mode.
+	if fips140.Enabled() && !aeadType.FIPSApproved() {
+		log.Panicf("%s is not FIPS 140-3 approved, and this binary runs in FIPS mode", aeadType)
 	}
 	if IVBitLen != aeadType.NonceSize*8 {
 		log.Panicf("%s must use %d-bit IVs, you wanted %d", aeadType, aeadType.NonceSize*8, IVBitLen)
