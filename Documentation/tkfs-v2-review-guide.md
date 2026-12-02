@@ -68,7 +68,7 @@ Seven phases are merged, each as squash-merged PRs into the `feature/tkfs-v2` br
 | 3 Rotation and rekeying | TK-1393 | Multi-key ring, per-object key index, op-counter rotation, heartbeat, pulled rekey, blocklist, one KEK per instance | #16 / #82 / #310 / #403 | 2026-09-29 |
 | 4 Instance binding | TK-1394 (rename: TK-1082) | EC2 identity proof, gateway-enforced binding, identity-cert routes; then the InstanceID to KekID rename | #17, #18 / #85, #86 / #311, #312 / #404, #405 | 2026-10-02 |
 | 5 Admin UI | TK-1434 | gatehouse TKFS page; Forget deletes the binding; docker test kit | #19, #20 / #87 / #313 / #406 | 2026-10-05 |
-| 3.5 Shared storage | TK-1720 | Multi-mount `-sharedstorage` through an append-only ring; a NodeID per mount; instance records flag shared mounts, and the TKFS page groups instances by KEK | TBD / #96 / #387 / #435 | TBD |
+| 3.5 Shared storage | TK-1720 | Multi-mount `-sharedstorage` through an append-only ring; a NodeID per mount; instance records flag shared mounts, and the TKFS page groups instances by KEK | #28 / #96 / #387 / #435 | TBD |
 | 6 Chores | TK-1740 | Planned: post-quantum (ML-KEM) transit wrap, "block pending" instance status, stale gocryptfs test and doc pruning, review findings | - | - |
 | 7 Integration testing | TK-1741 | Planned: automated fake-gateway and real-stack suites (blocks, rekey, binding, shared storage, `-search`, backwards compatibility), xfstests | - | - |
 | 8 Migration, docs, hardening | TK-1395 | Planned | - | - |
