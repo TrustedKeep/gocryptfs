@@ -7,6 +7,7 @@ package speed
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"crypto/rand"
 	"fmt"
 	"log"
@@ -64,6 +65,10 @@ func Run() {
 	testing.Init()
 	for _, b := range bTable {
 		fmt.Printf("%-26s\t", b.name)
+		if b.name != cryptocore.BackendGoGCM.Algo && fips140.Enabled() {
+			fmt.Printf("    N/A (not FIPS 140-3 approved)\n")
+			continue
+		}
 		mbs := mbPerSec(testing.Benchmark(b.f))
 		if mbs > 0 {
 			fmt.Printf("%7.2f MB/s", mbs)

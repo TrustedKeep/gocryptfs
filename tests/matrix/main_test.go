@@ -8,6 +8,7 @@
 package matrix
 
 import (
+	"crypto/fips140"
 	"flag"
 	"fmt"
 	"os"
@@ -56,6 +57,17 @@ func TestMain(m *testing.M) {
 		{false, []string{"-deterministic-names"}},
 		// Test xchacha
 		{false, []string{"-xchacha"}},
+	}
+	// FIPS mode refuses XChaCha20-Poly1305. This assumes test.bash built the gocryptfs binary in
+	// the same FIPS mode as the test binary.
+	if fips140.Enabled() {
+		var approved []testcaseMatrix
+		for _, tc := range matrix {
+			if !tc.isSet("-xchacha") {
+				approved = append(approved, tc)
+			}
+		}
+		matrix = approved
 	}
 
 	// Make "testing.Verbose()" return the correct value

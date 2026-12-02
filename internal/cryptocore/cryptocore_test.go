@@ -2,13 +2,22 @@ package cryptocore
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"testing"
 )
+
+// testBackends returns the content ciphers New builds in this mode: AES-GCM only, in FIPS mode.
+func testBackends() []AEADTypeEnum {
+	if fips140.Enabled() {
+		return []AEADTypeEnum{BackendGoGCM}
+	}
+	return []AEADTypeEnum{BackendGoGCM, BackendXChaCha20Poly1305}
+}
 
 // Every backend must prepend its own random nonce, and New must refuse any other IV length.
 func TestCryptoCoreNew(t *testing.T) {
 	key := make([]byte, KeyLen)
-	for _, b := range []AEADTypeEnum{BackendGoGCM, BackendXChaCha20Poly1305} {
+	for _, b := range testBackends() {
 		c := New(key, b, b.NonceSize*8)
 		if c.IVLen != b.NonceSize || c.AEADCipher.NonceSize() != 0 || c.AEADCipher.Overhead() != b.NonceSize+AuthTagLen {
 			t.Errorf("%s: IVLen=%d NonceSize=%d Overhead=%d", b, c.IVLen, c.AEADCipher.NonceSize(), c.AEADCipher.Overhead())
@@ -78,4 +87,22 @@ func TestCryptoCoreDistinctPerEntry(t *testing.T) {
 	if _, err := c2.AEADCipher.Open(nil, nil, c1.AEADCipher.Seal(nil, nil, []byte("x"), nil), nil); err == nil {
 		t.Error("one core opened the other's ciphertext")
 	}
+}
+
+// In FIPS mode, New must refuse XChaCha20-Poly1305 even though the CLI and the config refuse it
+// first.
+func TestCryptoCoreNewRefusesXChaChaInFIPSMode(t *testing.T) {
+	if !BackendGoGCM.FIPSApproved() || BackendXChaCha20Poly1305.FIPSApproved() {
+		t.Fatal("only AES-GCM is FIPS 140-3 approved")
+	}
+	if !fips140.Enabled() {
+		t.Skip("needs FIPS mode: GOFIPS140=v1.26.0")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("New built XChaCha20-Poly1305 in FIPS mode")
+		}
+	}()
+	b := BackendXChaCha20Poly1305
+	New(make([]byte, KeyLen), b, b.NonceSize*8)
 }

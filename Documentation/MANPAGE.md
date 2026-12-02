@@ -148,6 +148,10 @@ than AES-GCM on CPUs that lack AES acceleration.
 
 Run `gocryptfs -speed` to find out if and how much faster.
 
+The FIPS 140-3 module does not approve XChaCha20-Poly1305. A binary built in
+FIPS mode (`GOFIPS140`) refuses `-xchacha`, and refuses to mount a filesystem
+created with it, with exit code 37.
+
 MOUNT OPTIONS
 =============
 
@@ -700,10 +704,11 @@ EXIT CODES
 34: before mounting, the key operation counter could not be persisted, or a rotation failed other than by a refusal — the op threshold's or a rekey's  
 35: before mounting, a gateway that requires instance binding refused this `-sharedstorage` mount  
 36: before mounting, the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal  
+37: the binary runs in FIPS mode, and `-xchacha` or the filesystem asked for XChaCha20-Poly1305  
 other: please check the error message
 
 Once mounted, none of these end the mount; it is suspended instead. A systemd
-unit should set `RestartPreventExitStatus=33 35`, so a mount refused at start is
+unit should set `RestartPreventExitStatus=33 35 37`, so a mount refused at start is
 not restarted into the same answer.
 
 See also: https://github.com/rfjakob/gocryptfs/blob/master/internal/exitcodes/exitcodes.go
