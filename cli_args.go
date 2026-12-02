@@ -261,8 +261,9 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 		os.Exit(exitcodes.Usage)
 	}
 	// The config check (configfile.ContentEncryption) covers a filesystem created with -xchacha;
-	// this covers -init, which would otherwise create one this binary could never mount.
-	if args.xchacha && fips140.Enabled() {
+	// this covers -init, which would otherwise create one this binary could never mount. A mount
+	// takes its cipher from the config and ignores -xchacha, so a mount with it is not refused.
+	if args.init && args.xchacha && fips140.Enabled() {
 		tlog.Fatal.Printf("-xchacha selects XChaCha20-Poly1305, which is not FIPS 140-3 approved, " +
 			"and this binary runs in FIPS mode")
 		os.Exit(exitcodes.FIPSRefused)
