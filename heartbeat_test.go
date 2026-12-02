@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/cipher"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,7 +16,6 @@ import (
 
 	"github.com/TrustedKeep/tkutils/v2/model"
 	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/rfjakob/eme"
 
 	"github.com/rfjakob/gocryptfs/v2/internal/configfile"
 	"github.com/rfjakob/gocryptfs/v2/internal/contentenc"
@@ -29,7 +28,10 @@ import (
 // testNodeID names this process's mock key store.
 var testNodeID = fmt.Sprintf("gocryptfs-main-test-%d", os.Getpid())
 
-var connectOnce sync.Once
+var (
+	connectOnce sync.Once
+	connectErr  error
+)
 
 func TestMain(m *testing.M) {
 	r := m.Run()
@@ -37,11 +39,28 @@ func TestMain(m *testing.M) {
 	os.Exit(r)
 }
 
-// newTestRotator returns a rotator over a one-entry ring in a temp dir, backed by the mock key service.
-// A non-empty keyID overrides the entry's KEK, which makes every rotation fail.
-func newTestRotator(t *testing.T, keyID string) *keyRotator {
+// connectTestKMS connects the process's mock key service and gives it the identity of one minted KEK,
+// which every test filesystem shares.
+func connectTestKMS(t *testing.T) {
 	t.Helper()
-	connectOnce.Do(func() { tkc.Connect("", "", testNodeID, true, false, false, false) })
+	connectOnce.Do(func() {
+		tkc.Connect(tkc.ConnectOptions{NodeID: testNodeID, MockStoreID: testNodeID, MockKMS: true})
+		dk, err := tkc.DataKey().GenerateTKFSDataKey()
+		if err == nil {
+			err = tkc.DataKey().AdoptIdentity(dk.KeyID)
+		}
+		connectErr = err
+	})
+	if connectErr != nil {
+		t.Fatal(connectErr)
+	}
+}
+
+// newTestRotator returns a rotator over a one-entry ring in a fresh cipherdir, and the cipherdir.
+// A non-empty keyID overrides the entry's KEK, which makes every rotation fail.
+func newTestRotator(t *testing.T, keyID string) (*keyRotator, string) {
+	t.Helper()
+	connectTestKMS(t)
 	dk, err := tkc.DataKey().GenerateTKFSDataKey()
 	if err != nil {
 		t.Fatal(err)
@@ -49,29 +68,48 @@ func newTestRotator(t *testing.T, keyID string) *keyRotator {
 	if keyID == "" {
 		keyID = dk.KeyID
 	}
-	conf := filepath.Join(t.TempDir(), configfile.ConfDefaultName)
-	kr, err := configfile.LoadKeyRing(conf)
-	if err != nil {
+	dir := t.TempDir()
+	if err := configfile.CreateKeyRingDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	kr.Append(configfile.KeyRingEntry{KeyID: keyID, Ciphertext: dk.Ciphertext, CreatedAt: dk.CreatedAt})
-	if err := kr.WriteFile(); err != nil {
-		t.Fatal(err)
+	kr := loadRing(t, dir)
+	if won, err := kr.Publish(0, configfile.KeyRingEntry{KeyID: keyID, Ciphertext: dk.Ciphertext, CreatedAt: dk.CreatedAt},
+		"test-init"); err != nil || !won {
+		t.Fatalf("publishing entry 0: won=%v, %v", won, err)
 	}
-	core := cryptocore.New(dk.Plaintext, cryptocore.BackendGoGCM, contentenc.DefaultIVBits)
-	r, err := newKeyRotator(conf, kr, cryptocore.BackendGoGCM, contentenc.DefaultIVBits,
-		contentenc.New(core, []cipher.AEAD{core.AEADCipher}, contentenc.DefaultBS),
-		nametransform.New([]*eme.EMECipher{core.EMECipher}, false, 0, false, nil, false))
+	return newTestMount(t, kr, dk.Plaintext, false), dir
+}
+
+// newRotator is newTestRotator's rotator alone.
+func newRotator(t *testing.T) *keyRotator {
+	t.Helper()
+	r, _ := newTestRotator(t, "")
+	return r
+}
+
+// mountTestRotator is another mount of the filesystem at dir, with its own key sets, ring view and mount ID.
+func mountTestRotator(t *testing.T, dir string) *keyRotator {
+	t.Helper()
+	return newTestMount(t, loadRing(t, dir), nil, false)
+}
+
+// newTestMount builds a -sharedstorage mount's key sets and rotator over kr as initFuseFrontend does.
+func newTestMount(t *testing.T, kr *configfile.KeyRing, freshKey []byte, readOnly bool) *keyRotator {
+	t.Helper()
+	ks := buildKeySets(kr, freshKey, cryptocore.BackendGoGCM, contentenc.DefaultIVBits)
+	r, err := newKeyRotator(hex.EncodeToString(cryptocore.RandBytes(16)), kr, true, readOnly,
+		cryptocore.BackendGoGCM, contentenc.DefaultIVBits, contentenc.New(ks.core, ks.aeads, contentenc.DefaultBS),
+		nametransform.New(ks.emeCiphers, false, 0, false, nil, false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-// loadRing reads back the rotator's ring from disk.
-func loadRing(t *testing.T, r *keyRotator) *configfile.KeyRing {
+// loadRing reads the ring of the cipherdir at dir back from disk.
+func loadRing(t *testing.T, dir string) *configfile.KeyRing {
 	t.Helper()
-	kr, err := configfile.LoadKeyRing(r.configPath)
+	kr, err := configfile.LoadKeyRing(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +134,9 @@ type fakeHeartbeater struct {
 	entered chan struct{}
 	// eventErr, if set, answers a beat carrying that event with its error.
 	eventErr map[model.TKFSHeartbeatEvent]error
+	// rekeyUntil, if set, answers a rekey while the reported index is below it, as keep holds a
+	// directive until a newer key reports.
+	rekeyUntil uint16
 }
 
 func (f *fakeHeartbeater) Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error) {
@@ -117,16 +158,22 @@ func (f *fakeHeartbeater) Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint1
 	if f.failFirst > 0 && len(f.reported) > f.failFirst {
 		return f.answer, nil
 	}
+	if f.rekeyUntil > 0 {
+		if keyIdx < f.rekeyUntil {
+			return model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}, f.err
+		}
+		return model.TKFSHeartbeatResponse{}, f.err
+	}
 	return f.answer, f.err
 }
 
 // assertReported checks the indices the beats reported, and that each came with its ring entry's stamp.
-func assertReported(t *testing.T, r *keyRotator, hb *fakeHeartbeater, want []uint16) {
+func assertReported(t *testing.T, dir string, hb *fakeHeartbeater, want []uint16) {
 	t.Helper()
 	if !slices.Equal(hb.reported, want) {
 		t.Errorf("reported indices = %v, want %v", hb.reported, want)
 	}
-	kr := loadRing(t, r)
+	kr := loadRing(t, dir)
 	for i, idx := range hb.reported {
 		if want := kr.Keys[idx].CreatedAt; !hb.stamps[i].Equal(want) {
 			t.Errorf("beat %d reported index %d with stamp %v, want %v", i, idx, hb.stamps[i], want)
@@ -144,6 +191,7 @@ func newTestMonitor(t *testing.T, r *keyRotator, hb *fakeHeartbeater) (m *keySer
 		rotator:     r,
 		opThreshold: defaultRotateOpThreshold,
 		exit:        func(c int) { code = c },
+		stop:        make(chan struct{}),
 	}
 	if hb != nil {
 		m.hb = hb
@@ -179,7 +227,7 @@ func TestHeartbeatSuspension(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hb := &fakeHeartbeater{err: c.err}
-			m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+			m, code := newTestMonitor(t, newRotator(t), hb)
 			for i := 1; i < c.strikes; i++ {
 				m.tick()
 				assertServing(t, m, code, false)
@@ -196,7 +244,7 @@ func TestHeartbeatSuspension(t *testing.T) {
 // A suspended mount stays suspended through a tick whose heartbeat answers until that tick's rotations
 // have run, so a rekey that then fails never sees the gate open.
 func TestHeartbeatResumesOnlyAtTheEndOfATick(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	hb := &fakeHeartbeater{err: fmt.Errorf("gateway: %w", tkc.ErrDenied)}
 	m, code := newTestMonitor(t, r, hb)
 	m.tick()
@@ -221,7 +269,7 @@ func TestHeartbeatResumesOnlyAtTheEndOfATick(t *testing.T) {
 func TestResumeReportsAMount(t *testing.T) {
 	denied := fmt.Errorf("gateway: %w", tkc.ErrDenied)
 	hb := &fakeHeartbeater{err: denied}
-	m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+	m, code := newTestMonitor(t, newRotator(t), hb)
 	m.tick()
 	hb.err = nil
 	m.tick()
@@ -268,7 +316,7 @@ func TestGatedCtl(t *testing.T) {
 // An outage after a refusal is no answer, so it must not resume a refused mount.
 func TestHeartbeatOutageDoesNotLiftARefusal(t *testing.T) {
 	hb := &fakeHeartbeater{err: fmt.Errorf("gateway: %w", tkc.ErrDenied)}
-	m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+	m, code := newTestMonitor(t, newRotator(t), hb)
 	m.tick()
 	hb.err = errors.New("connection refused")
 	m.tick()
@@ -278,7 +326,7 @@ func TestHeartbeatOutageDoesNotLiftARefusal(t *testing.T) {
 // A success resets the outage count, so the next outage starts a fresh three strikes.
 func TestHeartbeatSuccessResetsTheCount(t *testing.T) {
 	hb := &fakeHeartbeater{}
-	m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+	m, code := newTestMonitor(t, newRotator(t), hb)
 	for _, err := range []error{errors.New("x"), errors.New("x"), nil, errors.New("x"), errors.New("x")} {
 		hb.err = err
 		m.tick()
@@ -394,7 +442,7 @@ func (d dropRecorder) none(t *testing.T, when string) {
 // gate closed under drops its own.
 func TestSuspensionDropsCachedPages(t *testing.T) {
 	hb := &fakeHeartbeater{err: fmt.Errorf("gateway: %w", tkc.ErrDenied)}
-	m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+	m, code := newTestMonitor(t, newRotator(t), hb)
 	dropped := make(dropRecorder, 16)
 	m.gate.invalidate = dropped.invalidate
 	fs := &openFS{RawFileSystem: fuse.NewDefaultRawFileSystem()}
@@ -434,7 +482,7 @@ func TestSuspensionDropsCachedPages(t *testing.T) {
 
 // A drop stuck behind a hung read holds back neither the other files nor the monitor.
 func TestSuspensionDoesNotWaitOnAStuckDrop(t *testing.T) {
-	m, _ := newTestMonitor(t, newTestRotator(t, ""), nil)
+	m, _ := newTestMonitor(t, newRotator(t), nil)
 	stuck := make(chan struct{})
 	defer close(stuck)
 	dropped := make(dropRecorder, 16)
@@ -480,12 +528,12 @@ func TestGatedFSLetsWritebackThrough(t *testing.T) {
 
 // A rekey rotates, reports the new index at once, and every later beat reports the write index.
 func TestHeartbeatRekeyRotatesAndReports(t *testing.T) {
-	r := newTestRotator(t, "")
-	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
+	r, dir := newTestRotator(t, "")
+	hb := &fakeHeartbeater{rekeyUntil: 1}
 	m, code := newTestMonitor(t, r, hb)
 
 	m.beat()
-	if n := len(loadRing(t, r).Keys); n != 2 {
+	if n := len(loadRing(t, dir).Keys); n != 2 {
 		t.Errorf("ring has %d entries after a rekey, want 2", n)
 	}
 	if got := r.cEnc.WriteKeyIdx(); got != 1 {
@@ -494,24 +542,23 @@ func TestHeartbeatRekeyRotatesAndReports(t *testing.T) {
 	if got := r.nameTransform.WriteKeyIdx(); got != 1 {
 		t.Errorf("name write index = %d, want 1", got)
 	}
-	hb.answer = model.TKFSHeartbeatResponse{}
 	m.beat()
-	assertReported(t, r, hb, []uint16{0, 1, 1})
+	assertReported(t, dir, hb, []uint16{0, 1, 1})
 	assertServing(t, m, code, false)
 }
 
 // Every beat reports the active entry's stamp from the key service, and a rotation by any trigger
 // moves it with the index.
 func TestHeartbeatReportsTheActiveKeysStamp(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, dir := newTestRotator(t, "")
 	hb := &fakeHeartbeater{}
 	m, _ := newTestMonitor(t, r, hb)
 	m.beat()
-	if _, err := r.rotate(); err != nil {
+	if _, err := r.rotate(rotateTrigger{manual: true}); err != nil {
 		t.Fatal(err)
 	}
 	m.beat()
-	assertReported(t, r, hb, []uint16{0, 1})
+	assertReported(t, dir, hb, []uint16{0, 1})
 }
 
 // The report after a rekey is still a heartbeat: a refusal suspends, an outage does not.
@@ -528,7 +575,7 @@ func TestHeartbeatRekeyReportRefusalSuspends(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}, laterErr: c.err}
-			m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+			m, code := newTestMonitor(t, newRotator(t), hb)
 			m.beat()
 			assertServing(t, m, code, c.wantSuspended)
 			if m.failures != 0 {
@@ -547,9 +594,9 @@ func failGenerate(r *keyRotator) (restore func()) {
 // A rekey whose rotation fails as an outage is retried: the directive stays pending, so each tick brings
 // it back. heartbeatFailureLimit ticks in a row with a failure suspend, and a tick that rotates resumes.
 func TestHeartbeatRekeyOutageRetries(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, dir := newTestRotator(t, "")
 	restore := failGenerate(r)
-	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
+	hb := &fakeHeartbeater{rekeyUntil: 1}
 	m, code := newTestMonitor(t, r, hb)
 	for i := 1; i < heartbeatFailureLimit; i++ {
 		m.tick()
@@ -560,7 +607,7 @@ func TestHeartbeatRekeyOutageRetries(t *testing.T) {
 	restore()
 	m.tick()
 	assertServing(t, m, code, false)
-	if n := len(loadRing(t, r).Keys); n != 2 {
+	if n := len(loadRing(t, dir).Keys); n != 2 {
 		t.Errorf("ring has %d entries, want 2", n)
 	}
 }
@@ -568,7 +615,7 @@ func TestHeartbeatRekeyOutageRetries(t *testing.T) {
 // A rotation that fails after the key service answered suspends at once: here the key service wrapped
 // the new key under a KEK other than this filesystem's.
 func TestHeartbeatRekeyFatalFailureSuspends(t *testing.T) {
-	r := newTestRotator(t, "not-this-instances-kek")
+	r, _ := newTestRotator(t, "not-this-instances-kek")
 	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
 	m, code := newTestMonitor(t, r, hb)
 	m.tick()
@@ -578,12 +625,12 @@ func TestHeartbeatRekeyFatalFailureSuspends(t *testing.T) {
 // -ro suppresses a rekey: rotating writes the key ring, and a read-only mount may not write the
 // cipherdir. The directive stays pending for a writable mount.
 func TestHeartbeatReadOnlyMountDoesNotRotate(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, dir := newTestRotator(t, "")
 	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
 	m, code := newTestMonitor(t, r, hb)
 	m.readOnly = true
 	m.beat()
-	if n := len(loadRing(t, r).Keys); n != 1 {
+	if n := len(loadRing(t, dir).Keys); n != 1 {
 		t.Errorf("a -ro mount rotated: ring has %d entries", n)
 	}
 	if *code != -1 {
@@ -593,12 +640,12 @@ func TestHeartbeatReadOnlyMountDoesNotRotate(t *testing.T) {
 
 // A command this build does not know means carry on: the unambiguous "stop" is the 403.
 func TestHeartbeatUnknownCommandDoesNotKill(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, dir := newTestRotator(t, "")
 	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: "reticulate-splines"}}
 	m, code := newTestMonitor(t, r, hb)
 	m.beat()
 	assertServing(t, m, code, false)
-	if n := len(loadRing(t, r).Keys); n != 1 {
+	if n := len(loadRing(t, dir).Keys); n != 1 {
 		t.Errorf("ring has %d entries, want 1", n)
 	}
 }
@@ -626,12 +673,12 @@ func TestVerifyKeyService(t *testing.T) {
 		{"unreachable", fakeHeartbeater{err: errors.New("connection refused")}, false, exitcodes.KeyServiceUnreachable, 1, []uint16{0, 0, 0, 0}},
 		{"recovers on a retry", fakeHeartbeater{err: errors.New("503"), failFirst: 2}, false, -1, 1, []uint16{0, 0, 0}},
 		{"answered", fakeHeartbeater{}, false, -1, 1, []uint16{0}},
-		{"rekey", fakeHeartbeater{answer: rekey}, false, -1, 2, []uint16{0, 1}},
+		{"rekey", fakeHeartbeater{rekeyUntil: 1}, false, -1, 2, []uint16{0, 1}},
 		{"rekey on -ro", fakeHeartbeater{answer: rekey}, true, -1, 1, []uint16{0}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := newTestRotator(t, "")
+			r, dir := newTestRotator(t, "")
 			m, code := newTestMonitor(t, r, &c.hb)
 			m.readOnly = c.readOnly
 			prevDelay := firstHeartbeatRetryDelay
@@ -641,10 +688,10 @@ func TestVerifyKeyService(t *testing.T) {
 			if *code != c.wantCode {
 				t.Errorf("exit code = %d, want %d", *code, c.wantCode)
 			}
-			if n := len(loadRing(t, r).Keys); n != c.wantKeys {
+			if n := len(loadRing(t, dir).Keys); n != c.wantKeys {
 				t.Errorf("ring has %d entries, want %d", n, c.wantKeys)
 			}
-			assertReported(t, r, &c.hb, c.wantReported)
+			assertReported(t, dir, &c.hb, c.wantReported)
 		})
 	}
 }
@@ -663,10 +710,220 @@ func TestResolveRotateOpThreshold(t *testing.T) {
 	}
 }
 
+// One directive rotates at most rekeyRounds times, however long keep keeps asking.
+func TestHeartbeatRekeyRoundsAreBounded(t *testing.T) {
+	r, dir := newTestRotator(t, "")
+	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
+	m, code := newTestMonitor(t, r, hb)
+	m.beat()
+	if n := len(loadRing(t, dir).Keys); n != rekeyRounds+1 {
+		t.Errorf("ring has %d entries, want %d", n, rekeyRounds+1)
+	}
+	assertReported(t, dir, hb, []uint16{0, 1, 2, 3})
+	if *code != -1 {
+		t.Errorf("exit code = %d, want none", *code)
+	}
+}
+
+// Mounts that both collect one directive satisfy it together with one new entry.
+func TestHeartbeatRekeySeenByTwoMountsAddsOneEntry(t *testing.T) {
+	a, dir := newTestRotator(t, "")
+	b := mountTestRotator(t, dir)
+	hbA, hbB := &fakeHeartbeater{rekeyUntil: 1}, &fakeHeartbeater{rekeyUntil: 1}
+	ma, codeA := newTestMonitor(t, a, hbA)
+	mb, codeB := newTestMonitor(t, b, hbB)
+	var wg sync.WaitGroup
+	for _, m := range []*keyServiceMonitor{ma, mb} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := m.rekey(0); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(loadRing(t, dir).Keys); n != 2 {
+		t.Errorf("ring has %d entries, want 2", n)
+	}
+	assertReported(t, dir, hbA, []uint16{1})
+	assertReported(t, dir, hbB, []uint16{1})
+	if *codeA != -1 || *codeB != -1 {
+		t.Errorf("exit codes %d, %d; want none", *codeA, *codeB)
+	}
+}
+
+// A mount that reports a stale index adopts the sibling's newer entry first; when that entry predates
+// the directive, keep asks again and the next round adds one.
+func TestHeartbeatRekeyAfterAdoptingAnOlderKey(t *testing.T) {
+	a, dir := newTestRotator(t, "")
+	b := mountTestRotator(t, dir)
+	if _, err := a.rotate(rotateTrigger{manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	hb := &fakeHeartbeater{rekeyUntil: 2}
+	m, code := newTestMonitor(t, b, hb)
+	if err := m.rekey(0); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(loadRing(t, dir).Keys); n != 3 {
+		t.Errorf("ring has %d entries, want 3", n)
+	}
+	assertReported(t, dir, hb, []uint16{1, 2})
+	if *code != -1 {
+		t.Errorf("exit code = %d, want none", *code)
+	}
+}
+
+// A tick's beat reports the ring's head, learning a sibling's rotation first.
+func TestHeartbeatReportsASiblingsRotation(t *testing.T) {
+	a, dir := newTestRotator(t, "")
+	b := mountTestRotator(t, dir)
+	if _, err := a.rotate(rotateTrigger{manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	hb := &fakeHeartbeater{}
+	m, _ := newTestMonitor(t, b, hb)
+	m.tick()
+	assertReported(t, dir, hb, []uint16{1})
+}
+
+// The unmount flush stops the background loop, runs once, and leaves the rotator writing nothing
+// and learning nothing afterwards.
+func TestMonitorFlushOpCountsAtUnmountRunsOnce(t *testing.T) {
+	a, dir := newTestRotator(t, "")
+	b := mountTestRotator(t, dir)
+	m, code := newTestMonitor(t, a, nil)
+	done := make(chan struct{})
+	go func() { m.run(); close(done) }()
+
+	encrypt(a, 3)
+	m.flushOpCountsAtUnmount()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor loop did not stop")
+	}
+	if got := shardCount(t, dir, 0, a.mountID); got != 3 {
+		t.Errorf("shard after the unmount flush = %d, want 3", got)
+	}
+
+	encrypt(a, 2)
+	m.flushOpCountsAtUnmount()
+	if _, _, err := a.flushOpCounts(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := shardCount(t, dir, 0, a.mountID); got != 3 {
+		t.Errorf("shard = %d after a second unmount flush, want 3: nothing writes after the first", got)
+	}
+	if _, err := b.rotate(rotateTrigger{manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cEnc.EnsureKey(1); err == nil {
+		t.Error("a closed rotator learned a sibling's entry")
+	}
+	if *code != -1 {
+		t.Errorf("exit code = %d, want none", *code)
+	}
+}
+
+// The monitor learns a sibling's rotation within one refresh interval.
+func TestMonitorLearnsASiblingsRotation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits a ring refresh interval")
+	}
+	a, dir := newTestRotator(t, "")
+	b := mountTestRotator(t, dir)
+	m, _ := newTestMonitor(t, a, nil)
+	done := make(chan struct{})
+	go func() { m.run(); close(done) }()
+	defer func() {
+		close(m.stop)
+		<-done
+	}()
+	idx, err := b.rotate(rotateTrigger{manual: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(ringRefreshInterval + 5*time.Second)
+	for a.cEnc.WriteKeyIdx() != idx {
+		if time.Now().After(deadline) {
+			t.Fatalf("write index = %d after %v, want %d", a.cEnc.WriteKeyIdx(), ringRefreshInterval, idx)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A refusal the tick's own ring refresh queued keeps the mount suspended through that tick's answered
+// heartbeat, and no resume is reported.
+func TestTickAppliesAQueuedRefusalBeforeResuming(t *testing.T) {
+	r, _ := newTestRotator(t, "")
+	hb := &fakeHeartbeater{}
+	m, code := newTestMonitor(t, r, hb)
+	m.countHeartbeat(fmt.Errorf("gateway: %w", tkc.ErrDenied))
+	assertServing(t, m, code, true)
+	r.refused <- fmt.Errorf("gateway: %w", tkc.ErrDenied)
+	m.tick()
+	assertServing(t, m, code, true)
+	if slices.Contains(hb.events, model.TKFSEventMount) {
+		t.Errorf("events = %v; a resume was reported while a refusal was pending", hb.events)
+	}
+	m.tick()
+	assertServing(t, m, code, false)
+}
+
+// Without -sharedstorage an entry this mount did not publish is another host's: the next ring refresh
+// suspends, and a tick does not resume while it is there.
+func TestRingChangedByAnotherHostSuspends(t *testing.T) {
+	a, dir := newTestRotator(t, "")
+	a.shared = false
+	b := mountTestRotator(t, dir)
+	m, code := newTestMonitor(t, a, &fakeHeartbeater{})
+	m.refreshRing()
+	assertServing(t, m, code, false)
+	if _, err := b.rotate(rotateTrigger{manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	m.refreshRing()
+	assertServing(t, m, code, true)
+	if !errors.Is(m.ringFault, errRingChanged) {
+		t.Errorf("ringFault = %v, want errRingChanged", m.ringFault)
+	}
+	m.tick()
+	assertServing(t, m, code, true)
+	if got := a.cEnc.WriteKeyIdx(); got != 0 {
+		t.Errorf("write index = %d; a mount without -sharedstorage must not adopt another host's entry", got)
+	}
+}
+
+// A head another mount published that will not unwrap leaves the mount writing under the key it has,
+// which every mount holds, until a rotation is demanded.
+func TestStuckHeadServes(t *testing.T) {
+	a, dir := newTestRotator(t, "")
+	b := mountTestRotator(t, dir)
+	m, code := newTestMonitor(t, a, &fakeHeartbeater{})
+	if _, err := b.rotate(rotateTrigger{manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	a.ringLock.Lock()
+	a.retryAt[1] = time.Now().Add(time.Hour)
+	a.ringLock.Unlock()
+	for range heartbeatFailureLimit + 1 {
+		m.tick()
+		assertServing(t, m, code, false)
+	}
+	if got := a.cEnc.WriteKeyIdx(); got != 0 {
+		t.Errorf("write index = %d, want 0", got)
+	}
+}
+
 // A rotation the op counter demands is retried at the next flush on an outage, and only
 // heartbeatFailureLimit failures in a row suspend.
 func TestFlushOpCountsRetriesAFailedRotation(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	failGenerate(r)
 	m, code := newTestMonitor(t, r, nil)
 	m.opThreshold = 1
@@ -680,30 +937,30 @@ func TestFlushOpCountsRetriesAFailedRotation(t *testing.T) {
 // An op count that cannot be persisted is struck like a failed rotation, and the unflushed count is
 // credited once a flush succeeds.
 func TestFlushOpCountsPersistFailureSuspends(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, dir := newTestRotator(t, "")
 	m, code := newTestMonitor(t, r, nil)
 	m.opThreshold = 1 << 20
 	r.cEnc.EncryptBlock(make([]byte, 16), 0, nil)
-	dir := filepath.Dir(r.configPath)
-	if err := os.Chmod(dir, 0500); err != nil {
+	ops := filepath.Dir(shardPath(dir, 0, r.mountID))
+	if err := os.Chmod(ops, 0500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0700) })
+	t.Cleanup(func() { os.Chmod(ops, 0700) })
 	for i := 1; i <= heartbeatFailureLimit; i++ {
 		m.tick()
 		assertServing(t, m, code, i == heartbeatFailureLimit)
 	}
-	os.Chmod(dir, 0700)
+	os.Chmod(ops, 0700)
 	m.tick()
 	assertServing(t, m, code, false)
-	if got := loadRing(t, r).Keys[0].OpCount; got != 1 {
+	if got := shardCount(t, dir, 0, r.mountID); got != 1 {
 		t.Errorf("persisted op count = %d, want 1", got)
 	}
 }
 
 // A refusal during a demanded rotation suspends at once.
 func TestRotationRefusalSuspends(t *testing.T) {
-	m, code := newTestMonitor(t, newTestRotator(t, ""), nil)
+	m, code := newTestMonitor(t, newRotator(t), nil)
 	m.rotationFailed("rekey", fmt.Errorf("gateway: %w", tkc.ErrDenied))
 	assertServing(t, m, code, true)
 }
@@ -723,7 +980,7 @@ func TestCheckMockKMS(t *testing.T) {
 
 // A rekey and the op counter failing in the same tick are one strike, not two.
 func TestRotationFailuresCountOncePerTick(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	failGenerate(r)
 	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
 	m, code := newTestMonitor(t, r, hb)
@@ -741,7 +998,7 @@ func TestRotationFailuresCountOncePerTick(t *testing.T) {
 // A tick with no failed rotation, such as after a -ctlsock Rotate settled what was demanded, clears the
 // count, so a later outage starts a fresh three strikes.
 func TestRotationFailureCountResetsWhenNothingFails(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	restore := failGenerate(r)
 	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
 	m, code := newTestMonitor(t, r, hb)
@@ -761,7 +1018,7 @@ func TestRotationFailureCountResetsWhenNothingFails(t *testing.T) {
 // A rekey the pre-mount heartbeat brings back is carried out before anything is served, so failing it
 // ends the mount even when it is an outage, and reports the unmount the key service would otherwise miss.
 func TestVerifyKeyServiceRekeyFailureIsFatal(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	failGenerate(r)
 	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
 	m, code := newTestMonitor(t, r, hb)
@@ -801,7 +1058,7 @@ func TestFirstHeartbeatStopsAtItsBudget(t *testing.T) {
 	firstHeartbeatRetryDelay, firstHeartbeatBudget = time.Millisecond, 0
 	t.Cleanup(func() { firstHeartbeatRetryDelay, firstHeartbeatBudget = prevDelay, prevBudget })
 	hb := &fakeHeartbeater{err: errors.New("connection refused")}
-	m, code := newTestMonitor(t, newTestRotator(t, ""), hb)
+	m, code := newTestMonitor(t, newRotator(t), hb)
 	m.verifyKeyService()
 	if len(hb.reported) != 1 {
 		t.Errorf("attempts = %d, want 1 once the budget is spent", len(hb.reported))
@@ -814,7 +1071,7 @@ func TestFirstHeartbeatStopsAtItsBudget(t *testing.T) {
 // A tick whose heartbeat failed clears nothing: it could not learn whether the rekey is still pending,
 // so a key service alternating failed beats and failed rotations still reaches three strikes.
 func TestFailedHeartbeatDoesNotClearRotationFailures(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	failGenerate(r)
 	rekey := model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}
 	hb := &fakeHeartbeater{answer: rekey}
@@ -834,7 +1091,7 @@ func TestFailedHeartbeatDoesNotClearRotationFailures(t *testing.T) {
 // Before mounting, a key already past its op budget must not start serving, so a failed rotation ends
 // the mount even as an outage.
 func TestFlushOpCountsBeforeMountRotationFailureIsFatal(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	failGenerate(r)
 	m, code := newTestMonitor(t, r, nil)
 	m.opThreshold = 1
@@ -848,7 +1105,7 @@ func TestFlushOpCountsBeforeMountRotationFailureIsFatal(t *testing.T) {
 // The pre-mount heartbeat reports the mount and later beats report nothing, and ending the mount reports the
 // unmount once, whichever teardown paths reach it.
 func TestHeartbeatReportsMountAndUnmount(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	hb := &fakeHeartbeater{}
 	m, _ := newTestMonitor(t, r, hb)
 	m.verifyKeyService()
@@ -864,7 +1121,7 @@ func TestHeartbeatReportsMountAndUnmount(t *testing.T) {
 // A mount the key service never heard of has no unmount to report, and a refusal that suspends one
 // reports none.
 func TestUnmountIsReportedOnlyAfterAMount(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	hb := &fakeHeartbeater{}
 	m, _ := newTestMonitor(t, r, hb)
 	m.reportUnmount()
@@ -885,7 +1142,7 @@ func TestUnmountIsReportedOnlyAfterAMount(t *testing.T) {
 
 // A tick running when the mount ends finishes before the unmount report goes out, and no tick follows it.
 func TestUnmountReportWaitsOutARunningTick(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	hb := &fakeHeartbeater{}
 	m, _ := newTestMonitor(t, r, hb)
 	m.verifyKeyService()
@@ -918,7 +1175,7 @@ func TestUnmountReportWaitsOutARunningTick(t *testing.T) {
 
 // An unmount report that gets no answer is given up after its budget rather than holding the exit.
 func TestUnmountReportIsBounded(t *testing.T) {
-	r := newTestRotator(t, "")
+	r, _ := newTestRotator(t, "")
 	hb := &fakeHeartbeater{}
 	m, _ := newTestMonitor(t, r, hb)
 	m.verifyKeyService()

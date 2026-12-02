@@ -96,8 +96,10 @@ const searchHTTPTimeout = 10 * time.Second
 // gw.provider says so, by Nexus. keep keeps -search KEKs apart from the gateway route's, and Nexus keeps them per
 // namespace.
 type searchConnector struct {
-	nodeID   string
-	identity instanceIdentity
+	nodeID string
+	// sharedStorage is -sharedstorage, which the heartbeat reports.
+	sharedStorage bool
+	identity      instanceIdentity
 	// provider is set at mount and never changes, since the filesystem's KEK lives in the service that minted it.
 	provider searchProvider
 	ramdisk  string // "" skips refresh, for a connector built without one
@@ -121,7 +123,7 @@ type searchConfig struct {
 
 // newSearchConnector loads the ramdisk-provisioned material and builds the mTLS client. TrustedSearch
 // writes the ramdisk before launching gocryptfs, so a missing or unusable file set at mount is fatal.
-func newSearchConnector(nodeID string) *searchConnector {
+func newSearchConnector(nodeID string, sharedStorage bool) *searchConnector {
 	if nodeID == "" {
 		tlog.Fatal.Printf("search connector: NodeID is required")
 		os.Exit(exitcodes.Usage)
@@ -133,7 +135,7 @@ func newSearchConnector(nodeID string) *searchConnector {
 			diskutil.EnsureDir(ramdisk)
 		}
 	}
-	s := &searchConnector{nodeID: nodeID}
+	s := &searchConnector{nodeID: nodeID, sharedStorage: sharedStorage}
 	if err := s.load(ramdisk); err != nil {
 		tlog.Fatal.Printf("search connector: %v", err)
 		os.Exit(exitcodes.Other)
@@ -346,8 +348,8 @@ func (s *searchConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
 	if err != nil {
 		return TKFSDataKey{}, fmt.Errorf("search generate: %w", err)
 	}
-	// On a mint this is where the filesystem learns who it is; on a rotation the id is the one we sent.
-	if err := s.identity.adopt(out.KeyID); err != nil {
+	// A rotation must come back under the KEK it named; a mint's id is adopted by the caller.
+	if err := s.identity.check(out.KeyID); err != nil {
 		clear(dek)
 		return TKFSDataKey{}, fmt.Errorf("search generate: %w", err)
 	}
@@ -383,11 +385,12 @@ func (s *searchConnector) UnwrapTKFSDataKey(keyID string, ciphertext []byte) ([]
 
 func (s *searchConnector) Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error) {
 	req := model.TKFSHeartbeatRequest{
-		NodeID:       s.nodeID,
-		KekID:        s.identity.get(),
-		KeyIdx:       keyIdx,
-		KeyCreatedAt: keyCreatedAt,
-		Event:        event,
+		NodeID:        s.nodeID,
+		KekID:         s.identity.get(),
+		KeyIdx:        keyIdx,
+		KeyCreatedAt:  keyCreatedAt,
+		SharedStorage: s.sharedStorage,
+		Event:         event,
 	}
 	var out model.TKFSHeartbeatResponse
 	if err := s.post(s.provider.heartbeat, req, &out); err != nil {

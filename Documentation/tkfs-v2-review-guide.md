@@ -2,7 +2,7 @@
 
 As of 2026-11-23. Living version: [TKFS v2 Review Guide](https://claude.ai/code/artifact/b55011d0-b567-41f6-bfcc-31332661db70).
 
-TKFS v2 swaps TrustedBoundary for TrustedGateway and replaces per-file envelope keys with one KEK-wrapped data key per filesystem. On that base it adds key rotation, remote rekey, heartbeat revocation, optional EC2 instance binding and a gatehouse admin UI. Phases 0 to 5 are merged into each repo's `feature/tkfs-v2`; shared storage (Phase 3.5) is still in progress.
+TKFS v2 swaps TrustedBoundary for TrustedGateway and replaces per-file envelope keys with one KEK-wrapped data key per filesystem. On that base it adds key rotation, remote rekey, heartbeat revocation, optional EC2 instance binding and a gatehouse admin UI.
 
 The work spans four repos: **gocryptfs** (the TKFS client), **gatehouse** (TrustedGateway), **keep** (TrustedKMS, which holds the KEKs and all TKFS state) and **tkutils** (shared model types).
 
@@ -12,7 +12,7 @@ The work spans four repos: **gocryptfs** (the TKFS client), **gatehouse** (Trust
 | Key model | A per-file key, wrapped under a TrustedBoundary envelope key and stored in the file's xattrs | One 32-byte data key per ring entry; HKDF derives the name key and the content key |
 | Key at rest | `CEK` file and envelope xattrs | `KR` key ring holding only KEK ciphertext |
 | On-disk format | v2 | v3 (hard break, migrate with `cp -a` through the plaintext view) |
-| Concurrent mounts | Supported (`-sharedstorage`) | One mount per filesystem until Phase 3.5 lands |
+| Concurrent mounts | Supported (`-sharedstorage`) | Supported (`-sharedstorage`), on one host or across hosts over NFS or EFS |
 
 New in v2:
 
@@ -68,7 +68,7 @@ Seven phases are merged, each as squash-merged PRs into the `feature/tkfs-v2` br
 | 3 Rotation and rekeying | TK-1393 | Multi-key ring, per-object key index, op-counter rotation, heartbeat, pulled rekey, blocklist, one KEK per instance | #16 / #82 / #310 / #403 | 2026-09-29 |
 | 4 Instance binding | TK-1394 (rename: TK-1082) | EC2 identity proof, gateway-enforced binding, identity-cert routes; then the InstanceID to KekID rename | #17, #18 / #85, #86 / #311, #312 / #404, #405 | 2026-10-02 |
 | 5 Admin UI | TK-1434 | gatehouse TKFS page; Forget deletes the binding; docker test kit | #19, #20 / #87 / #313 / #406 | 2026-10-05 |
-| 3.5 Shared storage | TK-1720 | Multi-mount `-sharedstorage` through an append-only ring; per-mount registry records | In progress | - |
+| 3.5 Shared storage | TK-1720 | Multi-mount `-sharedstorage` through an append-only ring; a NodeID per mount; instance records flag shared mounts, and the TKFS page groups instances by KEK | #28 / #96 / #387 / #435 | TBD |
 | 6 Chores | TK-1740 | Planned: post-quantum (ML-KEM) transit wrap, "block pending" instance status, stale gocryptfs test and doc pruning, review findings | - | - |
 | 7 Integration testing | TK-1741 | Planned: automated fake-gateway and real-stack suites (blocks, rekey, binding, shared storage, `-search`, backwards compatibility), xfstests | - | - |
 | 8 Migration, docs, hardening | TK-1395 | Planned | - | - |
@@ -207,7 +207,7 @@ Three things trigger a rotation:
 2. **`-ctlsock`.** `{"Rotate": true}` returns the new `KeyIdx`, which the key service sees at the next scheduled heartbeat.
 3. **Remote rekey.** An admin asks the gateway, and the instance pulls the request on its next heartbeat. Nothing dials the instance.
 
-Each rotation, and each op-count flush, first checks that `KR` on disk is still the ring the mount holds keys for, and a rotation checks again after the key service answers. The ring lock is host-local on NFS, EFS and SMB, so a second host can change it; the mount then suspends until remounted, rather than rotate onto or count against an entry that is not its own. Two writes at the same moment can still drop one, which Phase 3.5's `link(2)` ring closes.
+Each rotation, and each op-count flush, first checks that `KR` on disk is still the ring the mount holds keys for, and a rotation checks again after the key service answers. The ring lock is host-local on NFS, EFS and SMB, so a second host can change it; a mount without `-sharedstorage` then suspends until remounted, rather than rotate onto or count against an entry that is not its own, while a `-sharedstorage` mount learns the entry. Each entry is published with `link(2)`, so two writes at the same moment cannot drop one.
 
 ```mermaid
 sequenceDiagram
@@ -256,7 +256,7 @@ A running mount is never unmounted by the key service (`keygate.go`): an unmount
 | Exit code | Meaning |
 |---|---|
 | 31 | The health-check port could not be bound |
-| 32 | The filesystem is already mounted by another process |
+| 32 | Another process on this host is already using the filesystem, and one of the two is a mount without `-sharedstorage` or a `-fsck` run |
 | 33 | Before mounting: instance refused (403), or credentials rejected (401, or a TLS alert refusing the client certificate) |
 | 34 | Before mounting: the op count could not be persisted, or an op-counter or rekey rotation failed other than by a refusal |
 | 35 | Before mounting: a gateway requiring binding refused a `-sharedstorage` mount |
@@ -266,11 +266,11 @@ systemd units should set `RestartPreventExitStatus=33 35`, so a mount that faile
 
 Rotation is forward-only. A data block keeps its key until a write touches it, a directory keeps its name key, and an inode keeps the xattr-name key of its first xattr, so the root directory's names never rotate. Rotation also does not contain a KEK compromise, since one KEK wraps every entry; the answer to that is a new instance.
 
-## Shared storage (in progress)
+## Shared storage
 
-Phase 3.5 (TK-1720) brings back `-sharedstorage`: several mounts of one cipherdir, on one host or across hosts over NFSv4.1+ or EFS. Nothing is merged: parts 1 to 3 are built (part 3, per-mount registry records, not yet tested end to end), with WIP snapshots pushed on 2026-10-21 to each repo's `feature/tkfs-v2-phase3.5-sharedstorage`. They branch from early October and need a rebase onto the November changes; among other things they use exit 36 for a different error. Until it lands, a second mount on the same host exits 32, even with `-sharedstorage`.
+Phase 3.5 (TK-1720) brings back `-sharedstorage`: several mounts of one cipherdir, on one host or across hosts over NFS or EFS. The work is in gocryptfs: keep already files a registry record per DN, NodeID and machine, and `-node-id` gives each mount on one host its own NodeID. The server side only records a `SharedStorage` flag from the heartbeat, which the TKFS page shows; a gateway requiring binding refuses a shared mount.
 
-The idea is to make key state write-once again, as it was in v1. `KR` becomes a directory, and each ring index is claimed with `link(2)`, which the backing filesystem arbitrates, so no lock guards key material. There is no migration: a filesystem made on today's `feature/tkfs-v2` must be re-initialized and its data copied.
+The idea is to make key state write-once again, as it was in v1. `KR` becomes a directory, and each ring index is claimed with `link(2)`, which the backing filesystem arbitrates, so no lock guards key material.
 
 | Path under `KR/` | Holds | Written by |
 |---|---|---|
@@ -278,7 +278,7 @@ The idea is to make key state write-once again, as it was in v1. `KR` becomes a 
 | `ops/NNNNN.<mountID>` | One mount's op count under index NNNNN | Only that mount |
 | `format` | Format-defining config fields | Published once by the first mount |
 | `xattr.lock` | Byte-range lock target for xattr markers | Nobody; it is only locked |
-| `nodes/…` | One lock file per NodeID; a second live mount with the same NodeID exits 32 | Its first holder; never removed |
+| `nodes/…` | One lock file per NodeID; a second live mount with the same NodeID warns | Its first holder; never removed |
 | `.tmp.<mountID>.<seq>` | Staging for every publish | Its mount; garbage-collected after an hour |
 
 ```mermaid
@@ -299,8 +299,8 @@ sequenceDiagram
 
 - **Learning.** Each mount re-reads `KR/` every 10 seconds and whenever it meets an index it does not hold, then unwraps and installs the new entries.
 - **Op counts.** Each mount writes its own shard, and the head key's shards are summed against the threshold.
-- **Guards.** Without `-sharedstorage` a mount holds the cipherdir exclusively, so on one host it and any other mount refuse each other (exit 32). A storage gate (Linux only) admits local filesystems and NFS 4.1 or later mounted `hard`, with `local_lock=none` and without `nolock` or `nocto`; it refuses NFSv3 and 4.0, SMB, FUSE and anything it does not recognize (exit 1). `KR/format` refuses a mount whose config disagrees with the first one (exit 8).
-- **Not covered.** Concurrent writes to the same file, and `-fsck`. Binding is also out of scope: a gateway requiring binding refuses `-sharedstorage` with exit 35.
+- **Guards.** Each guard stops harm upstream cannot suffer, because TKFS has a shared ring; anything else matches upstream. Without `-sharedstorage` a mount holds the cipherdir exclusively, so on one host it and any other mount refuse each other (exit 32). A writable shared mount must run on Linux and pass a `link(2)` probe in `KR/` (exit 1); as upstream, the filesystem type is not checked; a shared publish never falls back to a rename another host could race. `KR/format` refuses a writable mount whose config disagrees with the first one (exit 8). Across hosts, a mount without `-sharedstorage` suspends on an entry it did not write. A mount that cannot unwrap the head keeps writing under the previous key, but a rekey or op-count rotation it is due fails and strikes.
+- **Not covered.** Concurrent writes to the same file (upstream v2.7.0 fixes them with byte-range locks, [#754](https://github.com/rfjakob/gocryptfs/issues/754), arriving with the next upstream merge; the unreleased [0363a138f](https://github.com/rfjakob/gocryptfs/commit/0363a138f8125604d75d9ca84be4092482b622df) stops a grow after truncate replacing the header and arrives once upstream releases it), and `-fsck`. Binding is also out of scope: a gateway requiring binding refuses `-sharedstorage` with exit 35.
 
 ## Instance binding
 
