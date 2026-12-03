@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -204,7 +205,8 @@ func (m searchConfig) equal(o searchConfig) bool {
 }
 
 // build returns the client, auth value and hosts m yields. It refuses an empty CA, which would turn off
-// server verification, and an empty keep token, which keep answers with the 403 that suspends a mount.
+// server verification, an empty keep token, which keep answers with the 403 that suspends a mount, and a Nexus
+// host without a port, which would go to 443.
 func (m searchConfig) build() (*http.Client, string, []string, error) {
 	if len(bytes.TrimSpace(m.ca)) == 0 {
 		return nil, "", nil, fmt.Errorf("search CA is empty")
@@ -221,6 +223,13 @@ func (m searchConfig) build() (*http.Client, string, []string, error) {
 	}
 	if len(hosts) == 0 {
 		return nil, "", nil, fmt.Errorf("search KMS host list is empty")
+	}
+	if m.nexus {
+		for _, h := range hosts {
+			if _, port, err := net.SplitHostPort(h); err != nil || port == "" {
+				return nil, "", nil, fmt.Errorf("%s lists Nexus host %q without a port; list it as host:port", searchHostsFile, h)
+			}
+		}
 	}
 	tlsConfig, err := tlsutils.NewTLSConfigWithCert(m.key, m.cert, m.ca)
 	if err != nil {

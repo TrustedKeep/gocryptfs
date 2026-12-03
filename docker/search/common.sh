@@ -182,7 +182,7 @@ manual_mount() {
 # manual_umount unmounts the test filesystem and waits for its process, which sends the unmount heartbeat on the way
 # out. The bracket keeps pgrep's pattern from matching this shell's own command line.
 manual_umount() {
-  in_search "fusermount3 -u ${MANUAL_DIR}/mnt 2>/dev/null; for i in \$(seq 1 40); do pgrep -f '[t]kfs-manual .*${MANUAL_DIR}/' >/dev/null || exit 0; sleep 0.25; done; exit 1"
+  in_search "fusermount3 -u ${MANUAL_DIR}/mnt 2>/dev/null || umount ${MANUAL_DIR}/mnt 2>/dev/null; for i in \$(seq 1 40); do pgrep -f '[t]kfs-manual .*${MANUAL_DIR}/' >/dev/null || exit 0; sleep 0.25; done; exit 1"
 }
 
 # blocked_exit runs a foreground mount that should be refused and prints its exit code.
