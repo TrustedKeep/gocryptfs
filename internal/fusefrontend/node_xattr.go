@@ -12,7 +12,6 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fuse"
 
-	"github.com/rfjakob/gocryptfs/v2/internal/contentenc"
 	"github.com/rfjakob/gocryptfs/v2/internal/nametransform"
 	"github.com/rfjakob/gocryptfs/v2/internal/tlog"
 )
@@ -80,10 +79,6 @@ func (n *Node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 			return 0, errno
 		}
 		data, err = rn.decryptXattrValue(cData)
-		if errors.Is(err, contentenc.ErrKeyMissing) {
-			tlog.Warn.Printf("GetXAttr: %v", err)
-			return minus1, syscall.EIO
-		}
 		if err != nil {
 			tlog.Warn.Printf("GetXAttr: %v", err)
 			return minus1, syscall.EIO

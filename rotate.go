@@ -28,8 +28,8 @@ type rotateTrigger struct {
 	pastIdx uint16
 }
 
-// Learning a key a sibling published backs off per index after a failure, so a bad or bogus index
-// costs one unwrap per interval.
+// Learning a key a sibling published backs off per index after a failed unwrap, so an entry that will not
+// unwrap costs one attempt per interval. An index past the ring's head is retried on every miss.
 const (
 	learnBackoffMin = time.Second
 	learnBackoffMax = time.Minute
@@ -372,7 +372,7 @@ func (r *keyRotator) flushOpCounts(threshold uint64) (rotateDue bool, head uint1
 	for _, s := range shards {
 		switch {
 		case s.Idx < head:
-			// Its key is no longer the write key anywhere, so its budget no longer matters.
+			// This mount has moved past it; a mount stuck on it then counts only its own draws.
 			if err := ring.RemoveOpShard(s); err != nil {
 				tlog.Info.Printf("Removing a stale op-count shard: %v", err)
 			}

@@ -708,7 +708,14 @@ func publishRootDirIV(args *argContainer, deterministicNames bool) error {
 		if err == nil && keyIdx == 0 {
 			return nil
 		}
-		// What a crashed earlier first mount left half-written; no name depends on it yet.
+		if err == nil {
+			err = fmt.Errorf("it names key-ring index %d", keyIdx)
+		}
+		// What a crashed earlier first mount left half-written; no name depends on it yet. Only the exclusive
+		// lock keeps a peer from repairing it between this read and the remove.
+		if args.sharedstorage {
+			return fmt.Errorf("it is malformed (%v); remove it while no other mount of this cipherdir is starting", err)
+		}
 		tlog.Info.Printf("Replacing a malformed root %s (%v)", nametransform.DirIVFilename, err)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err

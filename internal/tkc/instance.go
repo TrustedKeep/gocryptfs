@@ -13,8 +13,8 @@ var (
 	initOnce sync.Once
 )
 
-// ConnectOptions configures Connect. MockAWS and SharedStorage concern binding, which is the gateway's,
-// so the search connector takes neither.
+// ConnectOptions configures Connect. MockAWS concerns binding, which is the gateway's, so the search
+// connector does not take it.
 type ConnectOptions struct {
 	GatewayHost    string
 	GatewayCertDir string
@@ -38,7 +38,7 @@ func Connect(o ConnectOptions) {
 		switch {
 		case o.Search:
 			tlog.Info.Printf("Opening TrustedSearch key provider")
-			dkc = newSearchConnector(o.NodeID)
+			dkc = newSearchConnector(o.NodeID, o.SharedStorage)
 		case o.MockKMS:
 			tlog.Info.Printf("Opening mock gateway local store")
 			dkc = newMockGatewayConnector(o.MockStoreID, "")

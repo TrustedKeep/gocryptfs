@@ -90,7 +90,8 @@ EME-encrypted objects left in that mode, and they carry their index on the inode
 
 The root diriv is created by the **first mount**, not by `-init`: `-init` never contacts the key
 service, so there is no ring yet and no index to write. It is written before the ring, so a ring on disk
-implies a root diriv; a leftover diriv with no ring is replaced by the next first mount.
+implies a root diriv. A malformed leftover with no ring is replaced by the next first mount; a
+`-sharedstorage` mount refuses it instead, until it is removed.
 
 Symlink target
 --------------

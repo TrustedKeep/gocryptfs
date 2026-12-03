@@ -137,8 +137,11 @@ func (kr *KeyRing) Refresh() (grew int, err error) {
 	for idx := known; idx <= head; idx++ {
 		// A readdir can miss a name created while it ran, so a gap is looked up before it is a hole.
 		if !found[idx] {
-			if _, err := os.Lstat(kr.entryPath(uint16(idx))); err != nil {
+			if _, err := lstat(kr.entryPath(uint16(idx))); os.IsNotExist(err) {
 				continue
+			} else if err != nil {
+				// Not a hole: a hole stays for the mount's life, so the next refresh retries instead.
+				return 0, exitcodes.NewErr(err.Error(), exitcodes.OpenConf)
 			}
 		}
 		e, err := kr.readEntry(uint16(idx))
@@ -327,8 +330,8 @@ func PublishExclusive(dst string, data []byte, mode os.FileMode, stagingDir, mou
 	return won, nil
 }
 
-// link is os.Link; tests replace it to stand in for storage without hard links.
-var link = os.Link
+// link and lstat are os.Link and os.Lstat; tests replace them to stand in for failing storage.
+var link, lstat = os.Link, os.Lstat
 
 func noHardLinks(err error) bool {
 	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP)

@@ -522,6 +522,26 @@ func TestProbeLinks(t *testing.T) {
 	}
 }
 
+// A gap whose lookup fails for any reason but absence fails the refresh, so the next one retries, rather than
+// leaving a hole for the mount's life.
+func TestRefreshGapLookupErrorIsNotAHole(t *testing.T) {
+	dir := ringCipherdir(t)
+	kr, err := LoadKeyRing(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeEntry(t, dir, 1, testEntry("kek", 1))
+	lstat = func(string) (os.FileInfo, error) { return nil, syscall.EIO }
+	t.Cleanup(func() { lstat = os.Lstat })
+	if _, err := kr.Refresh(); err == nil || len(kr.Keys) != 0 {
+		t.Fatalf("Refresh with a failing gap lookup = %v, %d entries; want an error and no entries", err, len(kr.Keys))
+	}
+	lstat = os.Lstat
+	if grew, err := kr.Refresh(); err != nil || grew != 2 || !kr.Keys[0].Missing() {
+		t.Fatalf("retried Refresh = %d, %v; want 2 entries with a hole at 0", grew, err)
+	}
+}
+
 // Refresh learns the entries another ring value published, and a bad one leaves the ring as it was.
 func TestRefresh(t *testing.T) {
 	dir := ringCipherdir(t)

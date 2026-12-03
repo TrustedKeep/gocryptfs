@@ -144,6 +144,31 @@ func publishPeerFirstMount(t *testing.T, dir string) configfile.KeyRingEntry {
 	return e
 }
 
+// A shared first mount refuses a malformed root diriv instead of repairing it, since a peer may already serve
+// a repair it would delete; a non-shared one, holding the exclusive lock, repairs it.
+func TestPublishRootDirIVSharedKeepsAMalformedLeftover(t *testing.T) {
+	dir := t.TempDir()
+	if err := configfile.CreateKeyRingDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, nametransform.DirIVFilename)
+	if err := os.WriteFile(path, []byte("short"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	args := &argContainer{cipherdir: dir, sharedstorage: true, _mountID: "m"}
+	if err := publishRootDirIV(args, false); err == nil {
+		t.Fatal("a shared mount repaired a malformed root diriv")
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, []byte("short")) {
+		t.Fatalf("the refused leftover changed to %q", got)
+	}
+	args.sharedstorage = false
+	if err := publishRootDirIV(args, false); err != nil {
+		t.Fatal(err)
+	}
+	assertRootDirIV(t, dir)
+}
+
 func assertRootDirIV(t *testing.T, dir string) []byte {
 	t.Helper()
 	record, err := os.ReadFile(filepath.Join(dir, nametransform.DirIVFilename))
@@ -978,7 +1003,7 @@ func TestFlushOpCountsKeepsLateDrawsWithTheirIndex(t *testing.T) {
 }
 
 // A sibling that rotated away from a spent key, with an entry this mount cannot unwrap yet, strikes the
-// rotation the op counter demands: the spent key may not stay the write key past heartbeatFailureLimit ticks.
+// rotation the op counter demands while the sibling's shard stands.
 func TestFlushOpCountsStrikesAnUnlearnedSiblingRotation(t *testing.T) {
 	r, dir := newTestRotator(t, "")
 	if err := loadRing(t, dir).WriteOpShard(0, "sibling", 10); err != nil {

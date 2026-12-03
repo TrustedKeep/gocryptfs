@@ -65,14 +65,15 @@ func TestSearchConnectorHeartbeat(t *testing.T) {
 		return jsonResponse(http.StatusOK, model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}), nil
 	})
 	s.identity.adopt("instance-1")
+	s.sharedStorage = true
 
 	resp, err := s.Heartbeat(model.TKFSEventUnmount, 7, testCreatedAt)
 	if err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
 	if got.NodeID != "node-1" || got.KekID != "instance-1" || got.KeyIdx != 7 || !got.KeyCreatedAt.Equal(testCreatedAt) ||
-		got.Event != model.TKFSEventUnmount {
-		t.Errorf("request = %+v, want the node, instance, key-ring index, key stamp and event", got)
+		got.Event != model.TKFSEventUnmount || !got.SharedStorage {
+		t.Errorf("request = %+v, want the node, instance, key-ring index, key stamp, event and -sharedstorage", got)
 	}
 	if resp.Command != model.TKFSCommandRekey {
 		t.Errorf("response = %+v, want the command passed through", resp)
