@@ -622,6 +622,22 @@ func TestHeartbeatRekeyFatalFailureSuspends(t *testing.T) {
 	assertServing(t, m, code, true)
 }
 
+// A real mount's connector holds the ring's KEK, so it refuses a key under another one inside generate.
+// That suspends at once too, rather than striking.
+func TestHeartbeatRekeyIdentityMismatchSuspends(t *testing.T) {
+	r, dir := newTestRotator(t, "")
+	r.generate = func() (tkc.TKFSDataKey, error) {
+		return tkc.TKFSDataKey{}, fmt.Errorf("gateway generate: %w", tkc.ErrIdentityMismatch)
+	}
+	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
+	m, code := newTestMonitor(t, r, hb)
+	m.tick()
+	assertServing(t, m, code, true)
+	if n := len(loadRing(t, dir).Keys); n != 1 {
+		t.Errorf("ring has %d entries, want 1", n)
+	}
+}
+
 // -ro suppresses a rekey: rotating writes the key ring, and a read-only mount may not write the
 // cipherdir. The directive stays pending for a writable mount.
 func TestHeartbeatReadOnlyMountDoesNotRotate(t *testing.T) {

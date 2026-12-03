@@ -249,7 +249,7 @@ The heartbeat runs every 5 minutes and is not configurable, because it sets the 
 | 200 with keep's `redirect` body (a keep node still unsealing) | `-search`: try the next host, and count it like any outage if none answers. The gateway answers it 502 |
 | Anything else: transport or TLS failure, 401, other 4xx or 5xx | Count it; the third in a row suspends |
 
-A rekey or op-counter rotation that cannot get a new key is retried at the next interval, and the third failing interval in a row suspends. A refusal, or a key ring that cannot take or persist the new entry, suspends at once. Before mounting, any of these ends the mount instead (33, 34 or 35).
+A rekey or op-counter rotation that cannot get a new key is retried at the next interval, and the third failing interval in a row suspends. A refusal, a new key wrapped under a KEK other than the filesystem's, or a key ring that cannot take or persist the new entry, suspends at once. Before mounting, any of these ends the mount instead (33, 34 or 35).
 
 A running mount is never unmounted by the key service (`keygate.go`): an unmounted mountpoint is an ordinary directory, so a writer that does not notice would put plaintext on the local disk. Suspended, it stays mounted and keeps beating, but every operation fails with EACCES, stat and statfs of the mountpoint included, as do the control socket's EncryptPath and DecryptPath; only release, flush and fsync of what is already open, and the kernel's writeback of pages a mapping has dirtied (refusing it would discard them), still work. It also has the kernel drop the cached pages of files still open (go-fuse ≥ 2.11 makes that notify safe against unmount), so a mapping made before faults instead of reading or changing them; until a file's drop finishes, its mapped pages can still be changed and written back. It resumes at the end of the first interval whose heartbeat is answered, unless a demanded rotation was refused in it or has failed three intervals in a row, with no remount, and reports a mount event as it does, which stamps the record's last-mounted time. An outage spanning three heartbeats (possible after 10 minutes, certain after 15) therefore suspends every filesystem in the tenant that uses the failed service, and they resume within an interval of it ending.
 
@@ -261,6 +261,7 @@ A running mount is never unmounted by the key service (`keygate.go`): an unmount
 | 34 | Before mounting: the op count could not be persisted, or an op-counter or rekey rotation failed other than by a refusal |
 | 35 | Before mounting: a gateway requiring binding refused a `-sharedstorage` mount |
 | 36 | Before mounting: the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal |
+| 37 | Another writable mount of the filesystem, on this host or another sharing its storage, is using this mount's NodeID |
 
 systemd units should set `RestartPreventExitStatus=33 35`, so a mount that failed to start on an outage (36) restarts and a refusal does not.
 
@@ -268,7 +269,7 @@ Rotation is forward-only. A data block keeps its key until a write touches it, a
 
 ## Shared storage
 
-Phase 3.5 (TK-1720) brings back `-sharedstorage`: several mounts of one cipherdir, on one host or across hosts over NFS or EFS. The work is in gocryptfs: keep already files a registry record per DN, NodeID and machine, and `-node-id` gives each mount on one host its own NodeID. The server side only records a `SharedStorage` flag from the heartbeat, which the TKFS page shows; a gateway requiring binding refuses a shared mount.
+Phase 3.5 (TK-1720) brings back `-sharedstorage`: several mounts of one cipherdir, on one host or across hosts over NFS or EFS. The work is in gocryptfs: keep already files a registry record per DN, NodeID and machine, and `-node-id` gives each concurrent mount its own NodeID. The server side only records a `SharedStorage` flag from the heartbeat, which the TKFS page shows; a gateway requiring binding refuses a shared mount.
 
 The idea is to make key state write-once again, as it was in v1. `KR` becomes a directory, and each ring index is claimed with `link(2)`, which the backing filesystem arbitrates, so no lock guards key material.
 
@@ -278,7 +279,7 @@ The idea is to make key state write-once again, as it was in v1. `KR` becomes a 
 | `ops/NNNNN.<mountID>` | One mount's op count under index NNNNN | Only that mount |
 | `format` | Format-defining config fields | Published once by the first mount |
 | `xattr.lock` | Byte-range lock target for xattr markers | Nobody; it is only locked |
-| `nodes/…` | One lock file per NodeID; a second live mount with the same NodeID warns | Its first holder; never removed |
+| `nodes/…` | One lock file per NodeID, held by every writable mount; a second live writable mount with the same NodeID is refused (37) | Its first holder; never removed |
 | `.tmp.<mountID>.<seq>` | Staging for every publish | Its mount; garbage-collected after an hour |
 
 ```mermaid
@@ -374,7 +375,7 @@ Start in gocryptfs `mount.go` and follow the key from `KR` to the cipher cores; 
 | gocryptfs | `heartbeat.go` (`keyServiceMonitor`), `rotate.go` (`keyRotator`), `keygate.go` (`keyGate`, `gatedFS`) | Three-strike and immediate-suspension rules for heartbeats and rotations, which operations a suspension refuses and which cached pages it drops, and which pre-mount failures exit 33, 34, 35 or 36 |
 | gocryptfs | `internal/configfile/keyring.go`, `config_file.go`, `validate.go` | Append-only ring; every entry shares one KeyID; empty ring only before the first mount |
 | gocryptfs | `internal/contentenc/`, `internal/nametransform/diriv.go`, `names.go`, `internal/fusefrontend/node_xattr.go`, `root_node.go` | Explicit key index on every object; no default of 0; 18-byte diriv; xattr marker |
-| gocryptfs | `internal/contentenc/content.go` (`encryptBlock`), `internal/fusefrontend/file.go` (`doWrite`), `internal/ctlsocksrv/ctlsock_serve.go`, `internal/exitcodes/exitcodes.go` | Every write seals under the write key; over a block the mount cannot read, a full-block write re-seals it and a partial one is EIO, not a panic; ctlsock `Rotate`; exit codes 31 to 36 |
+| gocryptfs | `internal/contentenc/content.go` (`encryptBlock`), `internal/fusefrontend/file.go` (`doWrite`), `internal/ctlsocksrv/ctlsock_serve.go`, `internal/exitcodes/exitcodes.go` | Every write seals under the write key; over a block the mount cannot read, a full-block write re-seals it and a partial one is EIO, not a panic; ctlsock `Rotate`; exit codes 31 to 37 |
 | gocryptfs | `internal/tkc/`: `gateway.go`, `gwconnect.go`, `search_connect.go`, `machine.go`, `mock_gwconnect.go` | Transit unwrap; mapping of 403, 409, 401, TLS certificate alerts and 404/501 to the errors that pick the exit code; identity proof fetch |
 | tkutils | `model/`: `tkfsdatakey.go`, `transit.go`, `tkfspolicy.go`, `tkfsidentity.go`, `tkfscontrol.go`, `tkfsinstance.go`; `awsidentity/`; `tcutils/restartable_http.go` | Wire types; RSA-OAEP transit and `ValidateTransportKey`; blocklist matching; the rekey rule (`OutstandingFor`); PKCS#7 verify and its 8 KiB cap; listener cert-refresh retries |
 | keep | `tcv/tkfs.go`, `tcv/object_keywrap.go`, `tenants/tenant_mgr_tkfs*.go` (`TKFSKekWrap`, `TKFSKekUnwrap`), `tenant_mgr_keywrap.go`, `tenant_mgr_paths.go` | The single `TKFSPermissionCheck`; one KEK per instance, resolved by id only under its route's path (`tkfs/k/` for the gateway, `tkfs/s/` for `-search`), never in MCSE's `kek/key` |
@@ -453,6 +454,14 @@ TrustedSearch mounts its index with `-search`, getting its keys from keep, or fr
 ```
 docker/search/search-on-keep.sh up && docker/search/search-on-keep.sh test      # on the stack above
 docker/search/search-on-nexus.sh up && docker/search/search-on-nexus.sh test    # needs a crypt checkout
+```
+
+### `-sharedstorage` mounts
+
+[docker/sharedstorage/](../docker/sharedstorage/README.md) mounts one cipherdir from two containers with different certs and NodeIDs on the stack above, and its `test` checks cross-mount reads and writes, the instance records, a rekey one mount learns from the other, a block, and fsck:
+
+```
+docker/sharedstorage/sharedstorage.sh up && docker/sharedstorage/sharedstorage.sh test
 ```
 
 ## Automated tests

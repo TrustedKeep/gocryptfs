@@ -87,6 +87,9 @@ const (
 	// key generation failed other than by a refusal. An outage, not a decision about this instance, so
 	// unlike 33 and 35 a restart may succeed.
 	KeyServiceUnreachable = 36
+	// NodeIDInUse - another writable mount of the filesystem, on this host or another sharing the storage,
+	// is using this mount's NodeID. Give each mount its own -node-id.
+	NodeIDInUse = 37
 )
 
 // Err wraps an error with an associated numeric exit code

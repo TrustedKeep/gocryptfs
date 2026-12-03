@@ -357,6 +357,27 @@ func TestSearchConnectorGenerateStamp(t *testing.T) {
 	}
 }
 
+// A rotation answered under a KEK other than the adopted identity is ErrIdentityMismatch.
+func TestSearchConnectorGenerateIdentityMismatch(t *testing.T) {
+	s := newTestSearchConnector(func(r *http.Request) (*http.Response, error) {
+		var req model.TKFSDataKeyGenerateRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		wrapped, err := wrapForTransport(req.TransportAlg, req.TransportPubKey, make([]byte, tkfsDataKeyLength))
+		if err != nil {
+			return nil, err
+		}
+		return jsonResponse(http.StatusOK, model.TKFSDataKeyGenerateResponse{
+			KeyID: "kek-other", Ciphertext: []byte("ct"), TransitWrappedKey: wrapped, CreatedAt: testCreatedAt,
+		}), nil
+	})
+	if err := s.AdoptIdentity("kek-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GenerateTKFSDataKey(); !errors.Is(err, ErrIdentityMismatch) {
+		t.Errorf("generate under another KEK = %v, want ErrIdentityMismatch", err)
+	}
+}
+
 // Only a trimmed "nexus" selects Nexus, with or without a namespace. A ramdisk without the marker is keep's.
 func TestReadSearchProvider(t *testing.T) {
 	files := func(m map[string]string) func(string) ([]byte, error) {

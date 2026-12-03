@@ -29,8 +29,8 @@ produced it and never taken from the local clock. The heartbeat reports the acti
 service judges a pending rekey against it: any key created after the request satisfies it, and none before does.
 
 `KR/format` records the config's format-defining fields at the first mount, and a writable mount whose config
-disagrees is refused. `KR/xattr.lock` and `KR/nodes/<SHA-256 of NodeID>` are lock targets, the second warning
-when two live writable `-sharedstorage` mounts share a NodeID, and `KR/.tmp.*` files are staging. `KR` and `gocryptfs.conf`
+disagrees is refused. `KR/xattr.lock` and `KR/nodes/<SHA-256 of NodeID>` are lock targets, the second refusing
+a writable mount whose NodeID a live writable mount holds, and `KR/.tmp.*` files are staging. `KR` and `gocryptfs.conf`
 are the reserved names in the cipherdir root, and `-plaintextnames` reserves both.
 
 Every encrypted object therefore carries an explicit **key-ring index**, a big-endian `uint16`,

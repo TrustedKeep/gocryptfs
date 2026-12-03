@@ -2,6 +2,7 @@ package tkfs_kek
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -297,20 +298,35 @@ func TestSharedAndExclusiveMountsExclude(t *testing.T) {
 	}
 }
 
-// A second shared mount using a live mount's NodeID, given or the config's, still mounts, as upstream's
-// one-config setup expects; the key service just sees the two as one instance.
-func TestSharedDuplicateNodeIDMounts(t *testing.T) {
+// A second shared mount using a live mount's NodeID, given or the config's, is refused: the key service
+// would see the two as one instance.
+func TestSharedDuplicateNodeIDRefused(t *testing.T) {
 	for _, nodeID := range [][]string{{"-node-id=same"}, nil} {
 		cDir := test_helpers.InitFS(t, "-mock-kms")
 		pA, pB := cDir+".a", cDir+".b"
-		// The harness's -wpanic would turn the duplicate-NodeID warning into a panic.
-		args := append([]string{"-sharedstorage", "-mock-kms", "-extpass=echo test", "-wpanic=false"}, nodeID...)
+		args := append([]string{"-sharedstorage", "-mock-kms", "-extpass=echo test"}, nodeID...)
 		test_helpers.MountOrFatal(t, cDir, pA, args...)
-		test_helpers.MountOrFatal(t, cDir, pB, args...)
-		writeFile(t, filepath.Join(pA, "a"), "from A")
-		assertContent(t, filepath.Join(pB, "a"), "from A")
-		test_helpers.UnmountPanic(pB)
+		err := test_helpers.Mount(cDir, pB, false, args...)
+		if err == nil {
+			test_helpers.UnmountPanic(pB)
+			t.Errorf("%v: the mount was not refused", nodeID)
+		} else if code := test_helpers.ExtractCmdExitCode(err); code != exitcodes.NodeIDInUse {
+			t.Errorf("%v: exit code = %d, want %d", nodeID, code, exitcodes.NodeIDInUse)
+		}
 		test_helpers.UnmountPanic(pA)
+	}
+}
+
+// A mount without -sharedstorage holds its NodeID too, so a shared mount on another host cannot report as it.
+func TestExclusiveMountHoldsNodeID(t *testing.T) {
+	cDir := test_helpers.InitFS(t, "-mock-kms")
+	pA := cDir + ".a"
+	test_helpers.MountOrFatal(t, cDir, pA, "-mock-kms", "-extpass=echo test")
+	defer test_helpers.UnmountPanic(pA)
+	f, err := configfile.LockNodeID(cDir, readConf(t, cDir).NodeID, 0)
+	if !errors.Is(err, configfile.ErrNodeIDInUse) {
+		f.Close()
+		t.Fatalf("locking the mount's NodeID: err = %v, want ErrNodeIDInUse", err)
 	}
 }
 

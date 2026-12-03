@@ -37,6 +37,10 @@ type TKFSDataKey struct {
 	CreatedAt time.Time
 }
 
+// ErrIdentityMismatch wraps a KEK id that contradicts the identity a connector holds, whether a key ring
+// or a generate's answer offered it.
+var ErrIdentityMismatch = errors.New("KEK identity mismatch")
+
 // instanceIdentity is a connector's TKFS identity, the id of the KEK that wraps this filesystem's data
 // keys, set by AdoptIdentity once the key ring names it. Guarded because the heartbeat goroutine reads
 // it while a ctlsock-driven rotation can be inside generate.
@@ -64,7 +68,7 @@ func (i *instanceIdentity) adopt(id string) error {
 		return nil
 	}
 	if i.id != id {
-		return fmt.Errorf("this filesystem's identity is KEK %q, but %q was offered", i.id, id)
+		return fmt.Errorf("%w: this filesystem's identity is KEK %q, but %q was offered", ErrIdentityMismatch, i.id, id)
 	}
 	return nil
 }
@@ -75,7 +79,7 @@ func (i *instanceIdentity) check(id string) error {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	if i.id != "" && i.id != id {
-		return fmt.Errorf("this filesystem's identity is KEK %q, but %q was offered", i.id, id)
+		return fmt.Errorf("%w: this filesystem's identity is KEK %q, but %q was offered", ErrIdentityMismatch, i.id, id)
 	}
 	return nil
 }

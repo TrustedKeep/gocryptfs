@@ -270,6 +270,10 @@ func (r *keyRotator) rotate(t rotateTrigger) (uint16, error) {
 	}
 	dk, err := generate()
 	if err != nil {
+		// The connector refuses a key under another KEK before the check below sees it.
+		if errors.Is(err, tkc.ErrIdentityMismatch) {
+			return 0, fmt.Errorf("%w: %w", errRotationFatal, err)
+		}
 		return 0, fmt.Errorf("failed to generate a data key: %w", err)
 	}
 	defer clear(dk.Plaintext)

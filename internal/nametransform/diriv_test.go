@@ -274,6 +274,39 @@ func TestDecryptNameLearnsSiblingKey(t *testing.T) {
 	}
 }
 
+// A name under a key this mount does not hold is ErrKeyMissing whatever -badname says: it is neither
+// shown as a bad name nor dropped as a corrupt one.
+func TestDecryptNameKeyMissingBypassesBadname(t *testing.T) {
+	sibling := newDirIVTestInstance(false, 2)
+	iv := cryptocore.RandBytes(DirIVLen)
+	cName, err := sibling.EncryptName("file", iv, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflict := cName + " (conflicted copy)"
+	for _, tc := range []struct {
+		name     string
+		patterns []string
+		cName    string
+	}{
+		{"no -badname", nil, cName},
+		{"matching pattern", []string{"*"}, cName},
+		{"pattern not matching", []string{"*.sync-conflict*"}, cName},
+		{"matching pattern, decryptable prefix", []string{"*conflicted copy*"}, conflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := New([]*eme.EMECipher{newTestEMECipher(1)}, true, 0, true, tc.patterns, false)
+			if got, err := n.DecryptName(tc.cName, iv, 1); !errors.Is(err, ErrKeyMissing) {
+				t.Errorf("got (%q, %v), want ErrKeyMissing", got, err)
+			}
+		})
+	}
+	n := New([]*eme.EMECipher{newTestEMECipher(1), newTestEMECipher(2)}, true, 0, true, []string{"*conflicted copy*"}, false)
+	if got, err := n.DecryptName(conflict, iv, 1); err != nil || got != "file (conflicted copy)"+BadnameSuffix {
+		t.Errorf("with the key: got (%q, %v), want the bad name", got, err)
+	}
+}
+
 // DirIVRecord and CheckDirIVRecord are the publish and accept halves of the root diriv: the index
 // survives in big-endian, and the all-zero rule holds in both directions.
 func TestDirIVRecord(t *testing.T) {
