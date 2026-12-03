@@ -107,7 +107,8 @@ func Mount(c string, p string, showOutput bool, extraArgs ...string) error {
 		return err
 	case <-chanUsr1:
 		// noop
-	case <-time.After(2 * time.Second):
+	// A mount refused for its lock exits only after waiting out the holder's unmount report, about 6 s.
+	case <-time.After(10 * time.Second):
 		log.Panicf("Timeout waiting for process %d", pid)
 	}
 

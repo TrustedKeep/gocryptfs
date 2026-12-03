@@ -38,7 +38,7 @@ var firstHeartbeatBudget = 45 * time.Second
 
 // defaultRotateOpThreshold is how many encrypt operations one data key covers before the mount
 // rotates to a fresh one — about 4.4 TB at the default block size. A quarter of NIST's 2^32 bound
-// for random 96-bit IVs.
+// for random 96-bit IVs. It is also the ceiling: -rotate-op-threshold may only lower it.
 const defaultRotateOpThreshold = 1 << 30
 
 // resolveRotateOpThreshold maps a -rotate-op-threshold value onto the threshold to use. Zero is

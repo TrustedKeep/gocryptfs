@@ -203,7 +203,7 @@ Every encrypted object names its key index explicitly. There is no trial decrypt
 
 Three things trigger a rotation:
 
-1. **Op counter.** After 2^30 encrypt operations on the active key (about 4.4 TB at 4 KiB blocks). The count is persisted in `KR`, so it spans mounts. Set with `-rotate-op-threshold`; only `-ro` disables it.
+1. **Op counter.** After 2^30 encrypt operations on the active key (about 4.4 TB at 4 KiB blocks). The count is persisted in `KR`, so it spans mounts. `-rotate-op-threshold` can lower it but not raise it; only `-ro` disables it.
 2. **`-ctlsock`.** `{"Rotate": true}` returns the new `KeyIdx`, which the key service sees at the next scheduled heartbeat.
 3. **Remote rekey.** An admin asks the gateway, and the instance pulls the request on its next heartbeat. Nothing dials the instance.
 

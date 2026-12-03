@@ -381,8 +381,9 @@ re-encrypted — so a file written before a rotation keeps its untouched blocks 
 the old key, while every block a later write touches is sealed under the new one.
 
 0 means unset and uses the default; there is no value that disables automatic
-rotation, and a negative one is a usage error. `-ro` suppresses it, because a
-read-only mount performs no encrypt operations and may not write the cipherdir.
+rotation. A negative value or one above the default is a usage error. `-ro`
+suppresses it, because a read-only mount performs no encrypt operations and may
+not write the cipherdir.
 
 **Failing to keep the count suspends the mount** (see KEY-SERVICE HEARTBEAT)
 rather than carrying on under a key whose budget nothing can account for:

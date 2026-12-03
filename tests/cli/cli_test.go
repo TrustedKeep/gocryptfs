@@ -268,6 +268,16 @@ func TestMissingOArg(t *testing.T) {
 	}
 }
 
+// -rotate-op-threshold can neither disable automatic rotation nor raise it past the default.
+func TestRotateOpThresholdRange(t *testing.T) {
+	for _, v := range []string{"-1", "1073741825"} {
+		cmd := exec.Command(test_helpers.GocryptfsBinary, "-rotate-op-threshold="+v, "foo", "bar")
+		if code := test_helpers.ExtractCmdExitCode(cmd.Run()); code != exitcodes.Usage {
+			t.Errorf("-rotate-op-threshold=%s exited %d, want %d", v, code, exitcodes.Usage)
+		}
+	}
+}
+
 // Ciphertext dir and mountpoint contains a comma
 // https://github.com/rfjakob/gocryptfs/issues/262
 func TestComma(t *testing.T) {
