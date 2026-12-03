@@ -248,6 +248,14 @@ func (n *Node) xattrKeyIdxForSet() (uint16, syscall.Errno) {
 	rn := n.rootNode()
 	rn.xattrKeyIdxLock.Lock()
 	defer rn.xattrKeyIdxLock.Unlock()
+	if rn.args.SharedStorage {
+		// Another mount may be stamping the same inode under a different write key.
+		unlock, errno := n.lockXattrStamp()
+		if errno != 0 {
+			return 0, errno
+		}
+		defer unlock()
+	}
 	if keyIdx, ok, errno := n.xattrKeyIdx(); errno != 0 || ok {
 		return keyIdx, errno
 	}

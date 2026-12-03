@@ -70,7 +70,12 @@ func TestWritesUseTheWriteKey(t *testing.T) {
 	if _, errno := f.doWrite(before, 0); errno != 0 {
 		t.Fatal(errno)
 	}
-	cEnc.AddKey(testCore(2).AEADCipher)
+	if err := cEnc.InstallKey(1, testCore(2).AEADCipher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cEnc.SetWriteKey(1); err != nil {
+		t.Fatal(err)
+	}
 	after := bytes.Repeat([]byte("b"), bs)
 	if _, errno := f.doWrite(after, int64(len(before))); errno != 0 {
 		t.Fatal(errno)

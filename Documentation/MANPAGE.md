@@ -65,8 +65,8 @@ Example:
     $ gocryptfs -info my_cipherdir
     FeatureFlags:      DirIV EMENames LongNames Raw64
 
-There is no key material to strip: the wrapped data key lives in the separate
-`KR` key-ring file, not in the config.
+There is no key material to strip: the wrapped data keys live in the `KR`
+key-ring directory in the cipherdir, not in the config.
 
 #### -init
 Initialize encrypted directory.
@@ -315,6 +315,15 @@ Store names that are longer than 175 bytes in extra files (default true).
 This flag is only useful when recovering very old gocryptfs filesystems (gocryptfs v0.8 and earlier)
 using "-masterkey". It is ignored (stays at the default) otherwise.
 
+#### -node-id string
+Identify this mount to the key service, which records it and lets an
+administrator block by it. "-init" records a NodeID in the config (a random one
+by default), and a mount uses that unless "-node-id" overrides it.
+
+With "-sharedstorage", give every mount of a cipherdir running at the same time
+its own NodeID. A writable mount using a live writable mount's NodeID warns and
+mounts, and the key service sees the two as one instance.
+
 #### -nodev
 See `-dev, -nodev`.
 
@@ -368,8 +377,9 @@ Limitation: Mounted single files (yes this is possible) are NOT hidden.
 #### -rotate-op-threshold int
 Encrypt operations under one data key before the mount rotates to a fresh one
 (default 1073741824, i.e. 2^30, which is roughly 4.4 TB at the default 4 KiB
-block size). The count is persisted in the key ring against the active entry, so
-it spans mounts rather than restarting with each one. It is checked on the
+block size). Each mount persists its count in the key ring, and the counts of
+every mount of the filesystem are summed against the active entry, so the
+budget spans mounts rather than restarting with each one. It is checked on the
 heartbeat timer and once before the filesystem is served, so a count earlier
 mounts left at or past the threshold rotates before this one writes anything.
 It is flushed once more at unmount so a mount shorter than one interval still
@@ -420,7 +430,8 @@ Enable work-arounds so gocryptfs works better when the backing
 storage directory is concurrently accessed by multiple gocryptfs
 instances.
 
-At the moment, it does two things:
+It makes changes to the backing storage show up immediately, and lets several
+mounts share it (see below). In detail:
 
 1. Disable stat() caching so changes to the backing storage show up
    immediately.
@@ -437,13 +448,39 @@ gocryptfs on shared storage does not receive as much testing as the
 usual (exclusive) use-case. Please test your workload in advance
 and report any problems you may hit.
 
-It does not permit a second mount of a mounted filesystem: its key ring has one
-writer, so a second mount on the same host is refused (exit code 32). On NFS,
-EFS or SMB that lock does not reach other hosts, so mount such a cipherdir from
-one host at a time. A mount that finds the key ring changed under it, when it
-next rotates or counts operations, is suspended until it is remounted rather
-than writing it; two hosts writing it at the same moment can still lose an
-entry. A writable mount that cannot take the lock at all fails.
+With it, several gocryptfs processes may mount one cipherdir at once, on one
+host or on several hosts sharing the storage. Each picks up keys the others
+rotate to, within 10 seconds or as soon as it meets one. Until a mount can
+unwrap the newest one it writes under the previous key, which every mount holds,
+and a rekey or op-counter rotation it is due fails as any failed rotation does.
+Concurrent writes to *different* files are safe; concurrent writes to the *same*
+file are not. Upstream gocryptfs v2.7.0 makes them safe with byte-range locks
+(https://github.com/rfjakob/gocryptfs/issues/754), which arrive here with the
+next upstream merge. A fix not yet in an upstream release stops a truncate that
+grows an emptied file from replacing its header, which left the other mounts'
+later writes to it unreadable
+(https://github.com/rfjakob/gocryptfs/commit/0363a138f8125604d75d9ca84be4092482b622df);
+it arrives with the upstream release that includes it.
+
+Every mount of the cipherdir must pass "-sharedstorage": a mount without it is
+refused next to any other on the same host, and refuses them (exit code 32).
+A writable mount needs Linux, and backing storage with hard links, which it
+probes at mount. gocryptfs does not check the filesystem type, and cannot probe
+two more things the storage must give every mount: a link(2) that refuses a
+name another mount already created, without which two mounts can claim one
+key-ring entry and lose what one of them writes; and, for encrypted extended
+attributes, byte-range locks and inode numbers that every mount shares, without
+which two mounts setting a file's first xattr at once can leave its xattrs
+failing with EIO. AWS EFS provides the first and has no xattrs. It also needs a
+config file of the same format as the other mounts' (a read-only mount only
+warns). Give each mount its own NodeID (see "-node-id"): mounts sharing one
+report to the key service as one instance. On one host each also needs its own
+"-ctlsock" path and "-health-check-port".
+
+Without "-sharedstorage", a mount that finds a key-ring entry it did not write,
+which another host sharing the storage published, is suspended until it is
+remounted rather than adopting it. A writable mount that cannot take its lock
+on the cipherdir at all fails.
 
 It cannot be used with instance binding, which pins a filesystem to one
 machine. A gateway that requires binding refuses a `-sharedstorage` mount: at
@@ -828,7 +865,7 @@ EXIT CODES
 24: could not write gocryptfs.conf (on "-init" or "-password")  
 26: fsck found errors  
 31: the health-check port could not be bound  
-32: the filesystem is already mounted by another gocryptfs process  
+32: another process on this host is already using the filesystem, and one of the two is a mount without -sharedstorage or a -fsck run  
 33: before mounting, the key service refused this instance or rejected its credentials  
 34: before mounting, the key operation counter could not be persisted, or a rotation failed other than by a refusal — the op threshold's or a rekey's  
 35: before mounting, a gateway that requires instance binding refused this `-sharedstorage` mount  

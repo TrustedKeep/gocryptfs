@@ -36,6 +36,10 @@ var firstHeartbeatRetryDelay = 5 * time.Second
 // killed instead of exiting with a code that says why. No retry starts after this much time.
 var firstHeartbeatBudget = 45 * time.Second
 
+// ringRefreshInterval is how often a mount looks for key-ring entries other mounts published. A mount
+// lags a sibling's rotation by at most this, and learns at once when it meets the new index.
+const ringRefreshInterval = 10 * time.Second
+
 // defaultRotateOpThreshold is how many encrypt operations one data key covers before the mount
 // rotates to a fresh one — about 4.4 TB at the default block size. A quarter of NIST's 2^32 bound
 // for random 96-bit IVs. It is also the ceiling: -rotate-op-threshold may only lower it.
@@ -61,8 +65,8 @@ func autoRotateThreshold(args *argContainer) uint64 {
 }
 
 // keyServiceMonitor is the mount's periodic key-service work: the heartbeat that keeps its
-// authorization current, reports its key-ring index and collects any rekey asked of it, and the
-// op-counter flush that drives auto-rotation. They share one timer and neither needs its own goroutine.
+// authorization current, reports its key-ring index and collects any rekey asked of it, the op-counter
+// flush that drives auto-rotation, and the key-ring refresh. One goroutine runs them all.
 type keyServiceMonitor struct {
 	// hb is nil when the connector has no heartbeat route, as under -mock-kms.
 	hb      tkc.Heartbeater
@@ -83,8 +87,14 @@ type keyServiceMonitor struct {
 	failures               int
 	rotateFailures         int
 	rotationFailedThisTick bool
-	// gate suspends file operations while either count is at heartbeatFailureLimit.
+	// ringFault is why the latest ring refresh left this mount unable to write safely: another host's
+	// entry without -sharedstorage. nil otherwise.
+	ringFault error
+	// gate suspends file operations while either count is at heartbeatFailureLimit, or ringFault is set.
 	gate *keyGate
+	// stop ends the background loop before the final flush, which runs once.
+	stop      chan struct{}
+	finalOnce sync.Once
 
 	// mountReported is set once the key service has heard this mount, before mounting, so before any
 	// goroutine that reports the unmount starts; only then is its unmount reported.
@@ -95,10 +105,11 @@ type keyServiceMonitor struct {
 // unmountReportBudget bounds how long ending a mount waits to report it.
 var unmountReportBudget = 5 * time.Second
 
-// report sends one heartbeat carrying event and the key this mount writes under.
-func (m *keyServiceMonitor) report(event model.TKFSHeartbeatEvent) (model.TKFSHeartbeatResponse, error) {
+// report sends one heartbeat carrying event and the key this mount writes under, and returns that key's index.
+func (m *keyServiceMonitor) report(event model.TKFSHeartbeatEvent) (model.TKFSHeartbeatResponse, uint16, error) {
 	idx, createdAt := m.rotator.writeKey()
-	return m.hb.Heartbeat(event, idx, createdAt)
+	resp, err := m.hb.Heartbeat(event, idx, createdAt)
+	return resp, idx, err
 }
 
 // reportUnmount tells the key service, once and within unmountReportBudget, that a mount it heard of is
@@ -110,7 +121,7 @@ func (m *keyServiceMonitor) reportUnmount() {
 		}
 		done := make(chan error, 1)
 		go func() {
-			_, err := m.report(model.TKFSEventUnmount)
+			_, _, err := m.report(model.TKFSEventUnmount)
 			done <- err
 		}()
 		select {
@@ -139,7 +150,7 @@ func (m *keyServiceMonitor) verifyKeyService() {
 	if m.hb == nil {
 		return
 	}
-	resp, err := m.firstHeartbeat()
+	resp, idx, err := m.firstHeartbeat()
 	switch {
 	case errors.Is(err, tkc.ErrNotImplemented):
 		// Possibly a key service too old for the route, but a proxy or a deploy answers 404 too, so
@@ -158,7 +169,7 @@ func (m *keyServiceMonitor) verifyKeyService() {
 	case resp.Command == model.TKFSCommandRekey:
 		// A short mount never reaches the first scheduled beat. Before mounting there is no old key in
 		// use to keep serving under, so a rekey that fails ends the mount rather than being retried.
-		if err := m.rekey(); err != nil {
+		if err := m.rekey(idx); err != nil {
 			m.exitBeforeMount(fmt.Sprintf("The key service asked for a rekey before mounting and it failed: %v", err),
 				keyServiceExit(err, exitcodes.RotateFailed))
 		}
@@ -172,18 +183,19 @@ func refused(err error) bool {
 
 // firstHeartbeat sends the pre-mount heartbeat, retrying anything but a refusal up to
 // firstHeartbeatAttempts times.
-func (m *keyServiceMonitor) firstHeartbeat() (model.TKFSHeartbeatResponse, error) {
+func (m *keyServiceMonitor) firstHeartbeat() (model.TKFSHeartbeatResponse, uint16, error) {
 	var resp model.TKFSHeartbeatResponse
+	var idx uint16
 	var err error
 	start := time.Now()
 	for attempt := 1; ; attempt++ {
-		resp, err = m.report(model.TKFSEventMount)
+		resp, idx, err = m.report(model.TKFSEventMount)
 		if err == nil {
 			m.mountReported = true
 		}
 		if err == nil || refused(err) || errors.Is(err, tkc.ErrUnauthenticated) ||
 			attempt == firstHeartbeatAttempts || time.Since(start)+firstHeartbeatRetryDelay > firstHeartbeatBudget {
-			return resp, err
+			return resp, idx, err
 		}
 		tlog.Info.Printf("The first heartbeat failed (attempt %d of %d), retrying in %v: %v",
 			attempt, firstHeartbeatAttempts, firstHeartbeatRetryDelay, err)
@@ -193,17 +205,46 @@ func (m *keyServiceMonitor) firstHeartbeat() (model.TKFSHeartbeatResponse, error
 
 // startKeyServiceMonitor runs the monitor in the background, once the filesystem is serving.
 func startKeyServiceMonitor(m *keyServiceMonitor) {
-	if m.hb == nil && m.opThreshold == 0 {
-		return
-	}
 	go m.run()
 }
 
 func (m *keyServiceMonitor) run() {
+	beat := time.NewTicker(heartbeatInterval)
+	defer beat.Stop()
+	refresh := time.NewTicker(ringRefreshInterval)
+	defer refresh.Stop()
 	for {
-		time.Sleep(heartbeatInterval)
-		m.tick()
+		select {
+		case <-m.stop:
+			return
+		case err := <-m.rotator.refused:
+			// A refusal of an entry another mount published.
+			m.countHeartbeat(err)
+		case <-refresh.C:
+			m.refreshRing()
+		case <-beat.C:
+			m.tick()
+		}
 	}
+}
+
+// refreshRing learns the entries other mounts published and sets ringFault. A fault suspends file
+// operations at once; only the end of a tick resumes them.
+func (m *keyServiceMonitor) refreshRing() {
+	faulted := m.ringFault != nil
+	err := m.rotator.refresh()
+	switch {
+	case errors.Is(err, errRingChanged):
+		m.ringFault = err
+	case err != nil:
+		tlog.Info.Printf("Refreshing the key ring: %v", err)
+	default:
+		m.ringFault = nil
+	}
+	if m.ringFault != nil && !faulted {
+		tlog.Fatal.Printf("Key ring: %v", m.ringFault)
+	}
+	m.suspendIfDue()
 }
 
 // tick is one interval's work: the heartbeat, then the op-counter flush. A tick whose heartbeat
@@ -212,6 +253,8 @@ func (m *keyServiceMonitor) run() {
 // whose heartbeat failed clears nothing: it could not even learn whether a rekey is still pending.
 func (m *keyServiceMonitor) tick() {
 	m.rotationFailedThisTick = false
+	// Report the head, not a key a sibling has already rotated away from.
+	m.refreshRing()
 	heard := true
 	if m.hb != nil {
 		heard = m.beat()
@@ -221,6 +264,12 @@ func (m *keyServiceMonitor) tick() {
 	}
 	if heard && !m.rotationFailedThisTick {
 		m.rotateFailures = 0
+	}
+	// A refusal this tick's refresh queued outranks the answered heartbeat.
+	select {
+	case err := <-m.rotator.refused:
+		m.countHeartbeat(err)
+	default:
 	}
 	if m.gate.suspended.Load() && !m.due() {
 		m.reportResume()
@@ -234,7 +283,7 @@ func (m *keyServiceMonitor) reportResume() {
 	if m.hb == nil {
 		return
 	}
-	_, err := m.report(model.TKFSEventMount)
+	_, _, err := m.report(model.TKFSEventMount)
 	switch {
 	case refused(err):
 		m.countHeartbeat(err)
@@ -246,14 +295,14 @@ func (m *keyServiceMonitor) reportResume() {
 // beat sends one heartbeat and acts on the answer, including any rekey it brings back. It reports
 // whether the key service answered.
 func (m *keyServiceMonitor) beat() bool {
-	resp, err := m.report(model.TKFSEventNone)
+	resp, idx, err := m.report(model.TKFSEventNone)
 	m.countHeartbeat(err)
 	if err != nil {
 		return false
 	}
 	switch resp.Command {
 	case model.TKFSCommandRekey:
-		if err := m.rekey(); err != nil {
+		if err := m.rekey(idx); err != nil {
 			m.rotationFailed("Heartbeat: the key service asked for a rekey and it failed", err)
 		}
 	case model.TKFSCommandNone:
@@ -265,27 +314,38 @@ func (m *keyServiceMonitor) beat() bool {
 	return true
 }
 
-// rekey carries out a rotation the key service asked for and reports the new index at once, so what an
-// operator watches moves within seconds rather than at the next tick. It returns the rotation's error,
-// or a refusal of that report, for the caller to judge: retried at runtime, fatal before mounting.
-func (m *keyServiceMonitor) rekey() error {
+// rekeyRounds bounds how often one rekey directive rotates. Mounts that adopt each other's entry satisfy
+// it together, so a second round only happens when a key from before the request was adopted.
+const rekeyRounds = 3
+
+// rekey carries out a rotation the key service asked for of a mount that reported index reported, and
+// reports the new index at once, so what an operator watches moves within seconds rather than at the
+// next tick. It returns the rotation's error, or a refusal of that report, for the caller to judge:
+// retried at runtime, fatal before mounting.
+func (m *keyServiceMonitor) rekey(reported uint16) error {
 	if m.readOnly {
 		// The directive stays pending, for a writable mount of this instance to collect.
 		tlog.Info.Printf("Heartbeat: rekey requested, but a read-only mount cannot rotate")
 		return nil
 	}
-	idx, err := m.rotator.rotate()
-	if err != nil {
-		return err
-	}
-	tlog.Info.Printf("Heartbeat: rekey requested; rotated to key-ring index %d", idx)
-	// A report, not a liveness check: an outage here spends none of the three-strike budget.
-	_, err = m.report(model.TKFSEventNone)
-	switch {
-	case refused(err):
-		return fmt.Errorf("the key service refused the report of key-ring index %d: %w", idx, err)
-	case err != nil:
-		tlog.Info.Printf("Heartbeat: reporting key-ring index %d failed: %v.", idx, err)
+	for range rekeyRounds {
+		idx, err := m.rotator.rotate(rotateTrigger{pastIdx: reported})
+		if err != nil {
+			return err
+		}
+		tlog.Info.Printf("Heartbeat: rekey requested; writing under key-ring index %d", idx)
+		// A report, not a liveness check: an outage here spends none of the three-strike budget.
+		resp, _, err := m.report(model.TKFSEventNone)
+		switch {
+		case refused(err):
+			return fmt.Errorf("the key service refused the report of key-ring index %d: %w", idx, err)
+		case err != nil:
+			tlog.Info.Printf("Heartbeat: reporting key-ring index %d failed: %v.", idx, err)
+			return nil
+		case resp.Command != model.TKFSCommandRekey:
+			return nil
+		}
+		reported = idx
 	}
 	return nil
 }
@@ -322,9 +382,9 @@ func (m *keyServiceMonitor) countHeartbeat(err error) {
 	m.suspendIfDue()
 }
 
-// due reports whether either failure count is at heartbeatFailureLimit.
+// due reports whether either failure count is at heartbeatFailureLimit, or the key ring is at fault.
 func (m *keyServiceMonitor) due() bool {
-	return m.failures >= heartbeatFailureLimit || m.rotateFailures >= heartbeatFailureLimit
+	return m.failures >= heartbeatFailureLimit || m.rotateFailures >= heartbeatFailureLimit || m.ringFault != nil
 }
 
 // suspendIfDue suspends file operations as soon as a count reaches its limit. Only the end of a tick
@@ -357,22 +417,22 @@ func (m *keyServiceMonitor) exitBeforeMount(reason string, code int) {
 	m.exit(code)
 }
 
-// flushOpCounts persists this mount's encrypt-op counter into the key ring and rotates when the
-// active key has crossed the threshold. Its error is the caller's to judge: a strike at runtime
+// flushOpCounts persists this mount's encrypt-op counts and rotates when the write key's count, summed
+// over every mount, has crossed the threshold. Its error is the caller's to judge: a strike at runtime
 // (rotationFailed), fatal before mounting (flushOpCountsBeforeMount).
 func (m *keyServiceMonitor) flushOpCounts() error {
 	if m.rotator == nil || m.opThreshold == 0 {
 		return nil
 	}
-	due, err := m.rotator.flushOpCounts(m.opThreshold)
+	due, head, err := m.rotator.flushOpCounts(m.opThreshold)
 	if err != nil || !due {
 		return err
 	}
-	idx, err := m.rotator.rotate()
+	idx, err := m.rotator.rotate(rotateTrigger{pastIdx: head})
 	if err != nil {
 		return fmt.Errorf("the active key passed %d operations but rotating away from it failed: %w", m.opThreshold, err)
 	}
-	tlog.Info.Printf("Auto-rotated to key-ring index %d: the previous key passed %d operations", idx, m.opThreshold)
+	tlog.Info.Printf("Writing under key-ring index %d: index %d passed %d operations", idx, head, m.opThreshold)
 	return nil
 }
 
@@ -384,16 +444,22 @@ func (m *keyServiceMonitor) flushOpCountsBeforeMount() {
 	}
 }
 
-// flushOpCountsAtUnmount persists the counter one last time on the way out, so a mount that lived
-// less than one interval still contributes the budget its writes spent.
-//
-// It must run before any Wipe(), which publishes a fresh zeroed counter that would make the delta
-// underflow.
+// flushOpCountsAtUnmount stops the background loop and persists the counts one last time, so a mount
+// that lived less than one interval still contributes the budget its writes spent. Nothing writes the
+// cipherdir after it.
 func (m *keyServiceMonitor) flushOpCountsAtUnmount() {
-	if m.rotator == nil || m.opThreshold == 0 {
-		return
-	}
-	if _, err := m.rotator.flushOpCounts(m.opThreshold); err != nil {
-		tlog.Info.Printf("Could not persist the key operation count at unmount: %v", err)
-	}
+	m.finalOnce.Do(func() {
+		if m.stop != nil {
+			close(m.stop)
+		}
+		if m.rotator == nil {
+			return
+		}
+		if m.opThreshold > 0 {
+			if _, _, err := m.rotator.flushOpCounts(m.opThreshold); err != nil {
+				tlog.Info.Printf("Could not persist the key operation count at unmount: %v", err)
+			}
+		}
+		m.rotator.close()
+	})
 }

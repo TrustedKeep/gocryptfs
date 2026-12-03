@@ -68,8 +68,8 @@ const (
 	// HealthCheck - the health-check port could not be bound. Usually another mount already
 	// holds it; pass -health-check-port to move it, or a negative value to opt out.
 	HealthCheck = 31
-	// AlreadyMounted - another gocryptfs process already has this filesystem mounted. A key ring
-	// has one writer, so a second mount is refused rather than left to race the first.
+	// AlreadyMounted - another process on this host is already using the filesystem, and one of the
+	// two is a mount without -sharedstorage or a -fsck run.
 	AlreadyMounted = 32
 	// Revoked - before mounting, the key service refused this instance (a 403) or
 	// rejected its credentials (a 401, or a TLS alert refusing its certificate). Restarting gets the

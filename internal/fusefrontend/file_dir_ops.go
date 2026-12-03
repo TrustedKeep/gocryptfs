@@ -138,11 +138,8 @@ func (f *File) Readdirent(ctx context.Context) (entry *fuse.DirEntry, errno sysc
 			// We want these as-is
 			return
 		}
-		if f.dirHandle.isRootDir && (cName == configfile.ConfDefaultName ||
-			cName == configfile.KeyRingFileName || cName == configfile.KeyRingTmpFileName) {
-			// silently ignore "gocryptfs.conf" and the key ring in the top level dir. KR.tmp
-			// too: it exists for the length of every ring write, and a listing that caught one
-			// would try to decrypt it as a filename and report corruption.
+		if f.dirHandle.isRootDir && (cName == configfile.ConfDefaultName || cName == configfile.KeyRingFileName) {
+			// silently ignore "gocryptfs.conf" and the key ring in the top level dir
 			continue
 		}
 		if f.rootNode.args.PlaintextNames {
@@ -176,7 +173,7 @@ func (f *File) Readdirent(ctx context.Context) (entry *fuse.DirEntry, errno sysc
 			// Not corruption: the names are intact and this mount cannot read them. It
 			// applies to every entry here, since the index is the directory's, so fail the
 			// listing rather than reporting the whole directory to -fsck one name at a time.
-			tlog.Fatal.Printf("Readdirent %q: %v", cName, err)
+			tlog.Warn.Printf("Readdirent %q: %v", cName, err)
 			return nil, syscall.EIO
 		}
 		if err != nil {
