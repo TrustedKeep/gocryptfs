@@ -455,6 +455,14 @@ docker/search/search-on-keep.sh up && docker/search/search-on-keep.sh test      
 docker/search/search-on-nexus.sh up && docker/search/search-on-nexus.sh test    # needs a crypt checkout
 ```
 
+### `-sharedstorage` mounts
+
+[docker/sharedstorage/](../docker/sharedstorage/README.md) mounts one cipherdir from two containers with different certs and NodeIDs on the stack above, and its `test` checks cross-mount reads and writes, the instance records, a rekey one mount learns from the other, a block, and fsck:
+
+```
+docker/sharedstorage/sharedstorage.sh up && docker/sharedstorage/sharedstorage.sh test
+```
+
 ## Automated tests
 
 All four repos test with plain `go test`. gocryptfs needs FUSE and a fresh binary, and keep and gatehouse need their UI assets generated first.
