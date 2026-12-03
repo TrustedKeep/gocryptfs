@@ -414,8 +414,8 @@ You need Docker with buildx, FUSE on the host (`/dev/fuse`), OpenSSL 3 or later 
 
     ```
     curl -XPOST --data-binary @certs/tkfs_ca.crt http://localhost:13271/api/v1/tkfsdatakey/ca
-    curl -XPUT 'http://localhost:13271/api/v1/tkfsdatakey/acl/CN=tkfs_host1,O=TK-DEV'
-    curl -XPUT 'http://localhost:13271/api/v1/tkfsdatakey/acl/CN=tkfs_host2,O=TK-DEV'
+    curl -XPUT 'http://localhost:13271/api/v1/tkfsdatakey/acl?dn=CN=tkfs_host1,O=TK-DEV'
+    curl -XPUT 'http://localhost:13271/api/v1/tkfsdatakey/acl?dn=CN=tkfs_host2,O=TK-DEV'
     ```
 
     The data-key listener starts within about 15 seconds of the first CA being added.
