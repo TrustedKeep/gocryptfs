@@ -87,6 +87,10 @@ const (
 	// key generation failed other than by a refusal. An outage, not a decision about this instance, so
 	// unlike 33 and 35 a restart may succeed.
 	KeyServiceUnreachable = 36
+	// FIPSRefused - the binary runs in FIPS mode, and -init -xchacha, or a filesystem created with it,
+	// asked for XChaCha20-Poly1305, which the FIPS 140-3 module does not approve. Restarting gets the
+	// same answer.
+	FIPSRefused = 37
 )
 
 // Err wraps an error with an associated numeric exit code

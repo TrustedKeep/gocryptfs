@@ -1,11 +1,16 @@
 package configfile
 
 import (
+	"crypto/fips140"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rfjakob/gocryptfs/v2/internal/contentenc"
+	"github.com/rfjakob/gocryptfs/v2/internal/cryptocore"
 	"github.com/rfjakob/gocryptfs/v2/internal/exitcodes"
 )
 
@@ -20,12 +25,43 @@ func TestLoadOldFormatRejected(t *testing.T) {
 	}
 }
 
+// TestLoadV2StrangeFeature checks that Load refuses an unknown feature flag. Upstream's
+// config_test/StrangeFeature.conf is format 2, which the version check rejects before the flags are
+// read, so the test writes a current-format config that differs from a valid one only by the
+// unknown flag.
 func TestLoadV2StrangeFeature(t *testing.T) {
-	_, err := Load("config_test/StrangeFeature.conf")
+	conf := filepath.Join(t.TempDir(), "gocryptfs.conf")
+	if err := Create(testCreateArgs(conf)); err != nil {
+		t.Fatal(err)
+	}
+	cf, err := Load(conf)
+	if err != nil {
+		t.Fatalf("baseline config should load: %v", err)
+	}
+	const flag = "StrangeFeatureFlag"
+	cf.FeatureFlags = append(cf.FeatureFlags, flag)
+	// Not cf.WriteFile: it validates, and so refuses to write the flag. Create left the file 0400,
+	// so remove it before writing it again.
+	js, err := json.Marshal(cf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(conf); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, js, 0400); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Load(conf)
 	if err == nil {
-		t.Errorf("Loading unknown feature must fail but it didn't")
-	} else if testing.Verbose() {
-		fmt.Println(err)
+		t.Fatal("Loading unknown feature must fail but it didn't")
+	}
+	if !strings.Contains(err.Error(), flag) {
+		t.Errorf("error should name the unknown flag %q: %v", flag, err)
+	}
+	if e, ok := err.(exitcodes.Err); !ok || e.Code() != exitcodes.LoadConf {
+		t.Errorf("error should carry exit code LoadConf (%d): %#v", exitcodes.LoadConf, err)
 	}
 }
 
@@ -204,5 +240,45 @@ func TestValidateRequiresNodeID(t *testing.T) {
 	noNode.NodeID = ""
 	if err := noNode.Validate(); err == nil {
 		t.Error("a config with no NodeID must be rejected")
+	}
+}
+
+// A mount takes its content cipher from the config, so ContentEncryption is where FIPS mode
+// refuses a filesystem created with -xchacha. Outside FIPS mode it must still select XChaCha.
+func TestContentEncryptionFIPS(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "gocryptfs.conf")
+	args := testCreateArgs(conf)
+	args.XChaCha20Poly1305 = true
+	if err := Create(args); err != nil {
+		t.Fatal(err)
+	}
+	cf, err := Load(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	algo, err := cf.ContentEncryption()
+	if !fips140.Enabled() {
+		if err != nil || algo != cryptocore.BackendXChaCha20Poly1305 {
+			t.Errorf("ContentEncryption = %v, %v; want XChaCha20-Poly1305", algo, err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatalf("FIPS mode selected %v for an XChaCha20-Poly1305 filesystem", algo)
+	}
+	if e, ok := err.(exitcodes.Err); !ok || e.Code() != exitcodes.FIPSRefused {
+		t.Errorf("error should carry exit code FIPSRefused (%d): %#v", exitcodes.FIPSRefused, err)
+	}
+
+	// The default filesystem uses AES-GCM, which FIPS mode accepts.
+	gcm := filepath.Join(t.TempDir(), "gocryptfs.conf")
+	if err := Create(testCreateArgs(gcm)); err != nil {
+		t.Fatal(err)
+	}
+	if cf, err = Load(gcm); err != nil {
+		t.Fatal(err)
+	}
+	if algo, err = cf.ContentEncryption(); err != nil || algo != cryptocore.BackendGoGCM {
+		t.Errorf("ContentEncryption = %v, %v; want AES-GCM", algo, err)
 	}
 }

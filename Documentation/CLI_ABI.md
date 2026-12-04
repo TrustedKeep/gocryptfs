@@ -7,10 +7,11 @@ stable ABI.
 General
 -------
 
-1. A password is piped into gocryptfs with an optional terminating
-   newline. Any unexpected data after the final newline will
-   cause gocryptfs to abort.
-2. Always pass "--" after the options. This prevents a CIPERDIR that
+1. gocryptfs reads no password. The key service wraps and unwraps the
+   data key, so nothing has to be piped to gocryptfs. `-extpass` and
+   `-passfile` are accepted for compatibility with upstream gocryptfs
+   and ignored.
+2. Always pass "--" after the options. This prevents a CIPHERDIR that
    starts with a dash ("-") to wreak havoc.
 3. Use "-q" to get rid of all informational messages. Only error
    messages (if any) will be printed to stderr (capture it!).
@@ -22,27 +23,19 @@ Initialize Filesystem
 
 #### Bash example
 
-    $ cat mypassword.txt | gocryptfs -init -q -- CIPHERDIR
-
-Content of "mypassword.txt":
-
-    mypassword1234
-
-#### What you have to pipe to gocryptfs
-
-1. Password
-2. Optional newline
+    $ gocryptfs -init -q -- CIPHERDIR
 
 #### Notes
 
-1. The CIPHERDIR directory must exist and be empty
+1. The CIPHERDIR directory must exist and be empty.
+2. `-init` writes no key: the first mount generates the data key.
 
 #### Exit Codes
 
 * 0 = success
 * 6 = CIPHERDIR is invalid: not an empty directory
-* 22 = password is empty
 * 24 = could not create gocryptfs.conf
+* 37 = `-xchacha` was given to a binary built in FIPS mode
 * other = please inspect the message
 
 Mount
@@ -50,11 +43,7 @@ Mount
 
 #### Bash example
 
-    $ cat mypassword.txt | gocryptfs -q -- CIPHERDIR MOUNTPOINT
-
-#### What you have to pipe to gocryptfs
-
-Same as for "Initialize Filesystem".
+    $ gocryptfs -q -- CIPHERDIR MOUNTPOINT
 
 #### Notes
 
@@ -64,36 +53,16 @@ Same as for "Initialize Filesystem".
 
 * 0 = success
 * 10 = MOUNTPOINT is not an empty directory or contains CIPHERDIR
-* 12 = password incorrect
 * 23 = gocryptfs.conf could not be opened (does not exist, is unreadable, ...)
+* 32 = the filesystem is already mounted by another gocryptfs process
+* 33 = the key service refused this instance or rejected its credentials
+* 35 = a gateway that requires instance binding refused this `-sharedstorage` mount
+* 36 = the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal
+* 37 = the filesystem uses XChaCha20-Poly1305, and the binary runs in FIPS mode
 * other = please inspect the message
 
-Change Password
----------------
-
-#### Bash example
-
-    $ cat change.txt | gocryptfs -passwd -q -- CIPHERDIR
-
-Content of "change.txt":
-
-    mypassword1234
-    newpassword9876
-
-#### What you have to pipe to gocryptfs
-
-1. Old password
-2. Newline
-3. New password
-4. Optional newline
-
-#### Exit Codes
-
-* 0 = success
-* 12 = password incorrect
-* 23 = gocryptfs.conf could not be opened for reading
-* 24 = could not write the updated gocryptfs.conf
-* other = please inspect the message
+The EXIT CODES section of [MANPAGE.md](MANPAGE.md) lists every exit code a
+mount can return.
 
 Further Reading
 ---------------
