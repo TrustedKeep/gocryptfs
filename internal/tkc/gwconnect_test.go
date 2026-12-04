@@ -21,7 +21,7 @@ import (
 var testCreatedAt = time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
 
 // wrapForTransport is the gateway side of the transit wrap in this test's fake server. It delegates to
-// the shared model.TransitWrap so the test drives the exact production transit path (RSA-OAEP, the
+// the shared model.TransitWrap so the test drives the exact production transit path (ML-KEM-1024, the
 // inverse of the client's model.TransitUnwrap). In production this same call lives in keep and gatehouse.
 func wrapForTransport(alg uint16, pubPEM, dek []byte) ([]byte, error) {
 	return model.TransitWrap(alg, pubPEM, dek)
