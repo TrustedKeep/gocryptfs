@@ -2,7 +2,6 @@ package tkc
 
 import (
 	"bytes"
-	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -149,14 +148,13 @@ func (g *gwConnector) load() error {
 
 // transportKemType identifies the transit-wrap algorithm sent on the wire as TransportAlg; the
 // wrap/unwrap protocol lives in model.NewTransportKey / model.TransitWrap / model.TransitUnwrap
-// (RSA-OAEP). RSA is the only transport algorithm wired end-to-end today; a post-quantum or hybrid
-// transport (e.g. RFC 9180 HPKE) is a deliberate, tested change, not a silent flip of this constant.
-const transportKemType = kem.RSA3072
+// (ML-KEM-1024, then HKDF-SHA256 and AES-256-GCM). It is the only algorithm the key services accept.
+const transportKemType = kem.MLKEM1024
 
-// newTransport mints a fresh ephemeral transport keypair for a single data-key call. The peer seals
-// the returned data key to pubPEM; only this process holds the private half, so the plaintext key is
+// newTransport mints a fresh ephemeral transport key for a single data-key call. The peer wraps the
+// returned data key to pub; only this process holds the private half, so the plaintext key is
 // recoverable only here and never appears on the wire (a second layer under mTLS).
-func newTransport() (priv *rsa.PrivateKey, pubPEM []byte, err error) {
+func newTransport() (tk *model.TransportKey, pub []byte, err error) {
 	return model.NewTransportKey(uint16(transportKemType))
 }
 
@@ -164,8 +162,8 @@ func newTransport() (priv *rsa.PrivateKey, pubPEM []byte, err error) {
 // enforces the expected data-key length. An empty wrap is rejected inside model.TransitUnwrap: the
 // response carries no plaintext field, so an empty wrap is the only way a non-wrapping peer shows up
 // and must never be silently accepted.
-func unwrapTransit(priv *rsa.PrivateKey, wrapped []byte) ([]byte, error) {
-	dek, err := model.TransitUnwrap(priv, wrapped)
+func unwrapTransit(tk *model.TransportKey, wrapped []byte) ([]byte, error) {
+	dek, err := model.TransitUnwrap(tk, wrapped)
 	if err != nil {
 		return nil, err
 	}
