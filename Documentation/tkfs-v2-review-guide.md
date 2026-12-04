@@ -81,7 +81,7 @@ A filesystem's keys live in `KR`, a ring of entries that each hold one 32-byte d
 
 - **One key, two halves.** `cryptocore.New` HKDF-derives an EME name key and an AEAD content key from each entry, as stock gocryptfs does. The v1 envelope code (`tk_aead_*`, `CEK`, envelope xattrs) is gone.
 - **The first mount generates, not `-init`.** `-init` writes the config and NodeID and never calls the key service. The first mount mints the key, writes the root `gocryptfs.diriv`, then persists the ring before anything uses the key.
-- **No plaintext key between client and key service.** Each generate and unwrap mints an ephemeral RSA-3072 transport key, and the gateway (keep or Nexus, on `-search`) returns the data key RSA-OAEP-wrapped to it as `TransitWrappedKey`. See [Transit wrap](#transit-wrap).
+- **No plaintext key between client and key service.** Each generate and unwrap mints an ephemeral ML-KEM-1024 transport key, and the gateway (keep or Nexus, on `-search`) returns the data key wrapped to it as `TransitWrappedKey`. See [Transit wrap](#transit-wrap).
 - **Identity comes from the key.** keep mints one KEK on an instance's first generate, and its id is the instance's `KekID`. Every ring entry repeats it as `KeyID`, so `KeyID` never distinguishes entries; `Ciphertext` does.
 - **Hygiene.** Memory is locked, and each plaintext key is zeroized right after `cryptocore.New`.
 
@@ -160,30 +160,30 @@ The CA set is kept apart from the policy so that a policy which fails to decode 
 
 ## Transit wrap
 
-The data key never appears in a request or response body between gocryptfs and its key service: each generate and unwrap returns it encrypted to a throwaway RSA-3072 key the client made for that one call. This protects against passive exposure of the decrypted traffic, not against an attacker who can rewrite it.
+The data key never appears in a request or response body between gocryptfs and its key service: each generate and unwrap returns it encrypted to a throwaway ML-KEM-1024 key the client made for that one call. This protects against passive exposure of the decrypted traffic, including traffic recorded now and attacked later with a quantum computer, not against an attacker who can rewrite it.
 
 ```mermaid
 sequenceDiagram
   participant T as gocryptfs
   participant G as gatehouse :7083
   participant K as keep
-  T->>T: NewTransportKey: fresh RSA-3072 pair for this call
+  T->>T: NewTransportKey: fresh ML-KEM-1024 key for this call
   T->>G: unwrap {KeyID, Ciphertext, TransportAlg, TransportPubKey}
   G->>G: ValidateTransportKey, 400 if unusable
   G->>K: KekUnwrap over OEC
   K-->>G: plaintext data key
-  G->>G: TransitWrap: RSA-OAEP to TransportPubKey, zeroize plaintext
+  G->>G: TransitWrap: encapsulate to TransportPubKey, HKDF, AES-GCM seal, zeroize plaintext
   G-->>T: {TransitWrappedKey}
   T->>T: TransitUnwrap with the private key, require 32 bytes
   Note over T,G: mTLS carries the call, but nothing binds TransportPubKey to the client cert
 ```
 
 - **Code.** tkutils `model/transit.go`. The client calls `NewTransportKey` and `TransitUnwrap` through `newTransport` and `unwrapTransit` in gocryptfs `internal/tkc/gwconnect.go`; the servers call `ValidateTransportKey` and `TransitWrap`.
-- **Validation.** `ValidateTransportKey` accepts only an RSA-2048, 3072 or 4096 key of the declared size, with exponent 65537. gatehouse checks it on every generate and unwrap before calling keep, so a bad key gets 400 and leaves no KEK or pairing behind; on `-search`, keep checks it before a mint.
+- **Validation.** `ValidateTransportKey` accepts only a 1568-byte ML-KEM-1024 encapsulation key that passes FIPS 203's modulus check; RSA is refused. gatehouse checks it on every generate and unwrap before calling keep, so a bad key gets 400 and leaves no KEK or pairing behind; on `-search`, keep and Nexus check it after the permission check and before any KEK call, on every generate and unwrap.
 - **Who wraps.** On the gateway route gatehouse wraps, after keep returns the plaintext over OEC, so the keep-to-gatehouse hop is outside this layer. On the `-search` route keep, or Nexus, wraps itself.
 - **What it stops.** Request or response logging, a TLS key log, or a dump of TLS buffers yields nothing usable.
 - **What it does not stop.** Anyone who can modify the decrypted request can swap in their own `TransportPubKey`, read the key, re-wrap it to the client's key and forward the reply. On an mTLS channel that needs a broken TLS layer, and anyone holding an allowed certificate can already unwrap a copied `KR` directly, unless the instance is paired and every gateway in the tenant requires binding.
-- **RSA only, by design.** A KEM cannot encrypt a chosen key, so a post-quantum transport would be a protocol change. `TransportAlg` already travels on the wire for that.
+- **Post-quantum, KEM then DEM.** A KEM cannot encrypt a chosen key, only agree on a fresh secret, so the server encapsulates to `TransportPubKey`, derives an AES-256 key with HKDF-SHA256, and seals the data key with AES-256-GCM. `TransitWrappedKey` is the 1568-byte KEM ciphertext followed by the seal. ML-KEM, HKDF and AES-GCM are all inside Go's FIPS 140-3 module. The TLS underneath stays classical, so this is the only post-quantum layer.
 - **Testing.** `-mock-kms` has no wire and never wraps. The httptest fake gateway in `internal/tkc/gwconnect_test.go` exercises this path, including a check that the plaintext never appears on the wire.
 
 ## Rotation, rekey and heartbeat
@@ -376,7 +376,7 @@ Start in gocryptfs `mount.go` and follow the key from `KR` to the cipher cores; 
 | gocryptfs | `internal/contentenc/`, `internal/nametransform/diriv.go`, `names.go`, `internal/fusefrontend/node_xattr.go`, `root_node.go` | Explicit key index on every object; no default of 0; 18-byte diriv; xattr marker |
 | gocryptfs | `internal/contentenc/content.go` (`encryptBlock`), `internal/fusefrontend/file.go` (`doWrite`), `internal/ctlsocksrv/ctlsock_serve.go`, `internal/exitcodes/exitcodes.go` | Every write seals under the write key; over a block the mount cannot read, a full-block write re-seals it and a partial one is EIO, not a panic; ctlsock `Rotate`; exit codes 31 to 36 |
 | gocryptfs | `internal/tkc/`: `gateway.go`, `gwconnect.go`, `search_connect.go`, `machine.go`, `mock_gwconnect.go` | Transit unwrap; mapping of 403, 409, 401, TLS certificate alerts and 404/501 to the errors that pick the exit code; identity proof fetch |
-| tkutils | `model/`: `tkfsdatakey.go`, `transit.go`, `tkfspolicy.go`, `tkfsidentity.go`, `tkfscontrol.go`, `tkfsinstance.go`; `awsidentity/`; `tcutils/restartable_http.go` | Wire types; RSA-OAEP transit and `ValidateTransportKey`; blocklist matching; the rekey rule (`OutstandingFor`); PKCS#7 verify and its 8 KiB cap; listener cert-refresh retries |
+| tkutils | `model/`: `tkfsdatakey.go`, `transit.go`, `tkfspolicy.go`, `tkfsidentity.go`, `tkfscontrol.go`, `tkfsinstance.go`; `awsidentity/`; `tcutils/restartable_http.go` | Wire types; ML-KEM-1024 transit and `ValidateTransportKey`; blocklist matching; the rekey rule (`OutstandingFor`); PKCS#7 verify and its 8 KiB cap; listener cert-refresh retries |
 | keep | `tcv/tkfs.go`, `tcv/object_keywrap.go`, `tenants/tenant_mgr_tkfs*.go` (`TKFSKekWrap`, `TKFSKekUnwrap`), `tenant_mgr_keywrap.go`, `tenant_mgr_paths.go` | The single `TKFSPermissionCheck`; one KEK per instance, resolved by id only under its route's path (`tkfs/k/` for the gateway, `tkfs/s/` for `-search`), never in MCSE's `kek/key` |
 | keep | `web/tkfspolicy.go`, `tkfscas.go`, `tkfsinstance.go`, `tkfsbinding.go`, `tenantdatakey.go` | Admin routes and their audit records; heartbeat upsert and rekey directive; `-search` route applies only the blocklist |
 | gatehouse | `management/tkfsdatakey.go`, `tkfsbinding.go`, `tkfsinstance.go`, `tkfsrekey.go`, `tkfsdatakey_admin.go`, `ctx/tkfscas.go`, `ctx/tkfsidentitycerts.go`, `oec/oec.go`, `oec/s2s_object_proxy.go` | Listener supervisor; binding check order; key zeroized on every error path; TKFS KEK calls never cross S2S |
