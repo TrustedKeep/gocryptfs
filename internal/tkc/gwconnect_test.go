@@ -21,10 +21,10 @@ import (
 var testCreatedAt = time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
 
 // wrapForTransport is the gateway side of the transit wrap in this test's fake server. It delegates to
-// the shared model.TransitWrap so the test drives the exact production transit path (RSA-OAEP, the
+// the shared model.TransitWrap so the test drives the exact production transit path (ML-KEM-1024, the
 // inverse of the client's model.TransitUnwrap). In production this same call lives in keep and gatehouse.
-func wrapForTransport(alg uint16, pubPEM, dek []byte) ([]byte, error) {
-	return model.TransitWrap(alg, pubPEM, dek)
+func wrapForTransport(alg uint16, pub, dek []byte) ([]byte, error) {
+	return model.TransitWrap(alg, pub, dek)
 }
 
 // newTestGWConnector wires a gwConnector to a TLS test server, skipping the cert-loading
@@ -155,7 +155,7 @@ func TestGatewayConnectorNoPlaintextOnWire(t *testing.T) {
 // TestTransitWrapRoundTrip exercises the wrap/unwrap primitives directly: a fresh key recovers the
 // data key, a different key fails closed, and an empty wrap is rejected.
 func TestTransitWrapRoundTrip(t *testing.T) {
-	k, pubPEM, err := newTransport()
+	k, pub, err := newTransport()
 	if err != nil {
 		t.Fatalf("newTransport: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestTransitWrapRoundTrip(t *testing.T) {
 	for i := range dek {
 		dek[i] = byte(0x5A ^ i)
 	}
-	wrapped, err := wrapForTransport(uint16(transportKemType), pubPEM, dek)
+	wrapped, err := wrapForTransport(uint16(transportKemType), pub, dek)
 	if err != nil {
 		t.Fatalf("wrapForTransport: %v", err)
 	}

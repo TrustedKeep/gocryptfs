@@ -324,7 +324,7 @@ func readSearchProvider(read func(string) ([]byte, error)) (nexus bool, namespac
 // GenerateTKFSDataKey mints a fresh KMS-wrapped master key, returned transit-wrapped to a
 // per-call ephemeral key and recovered in memory.
 func (s *searchConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
-	k, pubPEM, err := newTransport()
+	k, pub, err := newTransport()
 	if err != nil {
 		return TKFSDataKey{}, fmt.Errorf("search generate: transport keygen: %w", err)
 	}
@@ -332,7 +332,7 @@ func (s *searchConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
 		NodeID:          s.nodeID,
 		KekID:           s.identity.get(),
 		TransportAlg:    uint16(transportKemType),
-		TransportPubKey: pubPEM,
+		TransportPubKey: pub,
 	}
 	var out model.TKFSDataKeyGenerateResponse
 	if err := s.post(s.provider.generate, req, &out); err != nil {
@@ -361,7 +361,7 @@ func (s *searchConnector) UnwrapTKFSDataKey(keyID string, ciphertext []byte) ([]
 	if keyID == "" {
 		return nil, fmt.Errorf("search unwrap: empty key id")
 	}
-	k, pubPEM, err := newTransport()
+	k, pub, err := newTransport()
 	if err != nil {
 		return nil, fmt.Errorf("search unwrap: transport keygen: %w", err)
 	}
@@ -370,7 +370,7 @@ func (s *searchConnector) UnwrapTKFSDataKey(keyID string, ciphertext []byte) ([]
 		KeyID:           keyID,
 		Ciphertext:      ciphertext,
 		TransportAlg:    uint16(transportKemType),
-		TransportPubKey: pubPEM,
+		TransportPubKey: pub,
 	}
 	var out model.TKFSDataKeyUnwrapResponse
 	if err := s.post(s.provider.unwrap, req, &out); err != nil {

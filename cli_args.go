@@ -7,6 +7,7 @@ import (
 	"github.com/TrustedKeep/tkutils/v2/network"
 	_ "github.com/rfjakob/gocryptfs/v2/internal/ensurefds012"
 
+	"crypto/fips140"
 	"fmt"
 	"net"
 	"os"
@@ -182,7 +183,7 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	flagSet.BoolVar(&args.fsck, "fsck", false, "Run a filesystem check on CIPHERDIR")
 	flagSet.BoolVar(&args.one_file_system, "one-file-system", false, "Don't cross filesystem boundaries")
 	flagSet.BoolVar(&args.deterministic_names, "deterministic-names", false, "Disable diriv file name randomisation")
-	flagSet.BoolVar(&args.xchacha, "xchacha", false, "Use XChaCha20-Poly1305 file content encryption")
+	flagSet.BoolVar(&args.xchacha, "xchacha", false, "Use XChaCha20-Poly1305 file content encryption (refused in FIPS mode)")
 
 	flagSet.IntVar(&args.healthCheckPort, "health-check-port", defaultHealthCheckPort, "Port that can be pinged to ensure TKFS is fully up and running. "+
 		"The mount fails if it cannot be bound. 0 means unset and uses the default; a negative value disables the endpoint")
@@ -221,9 +222,9 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	flagSet.StringVar(&args.context, "context", "", "Set SELinux context (see mount(8) for details)")
 
 	// multipleStrings options ([]string)
-	flagSet.StringArrayVar(&args.extpass, "extpass", nil, "Use external program for the password prompt")
+	flagSet.StringArrayVar(&args.extpass, "extpass", nil, "Ignored: TKFS reads no password")
 	flagSet.StringArrayVar(&args.badname, "badname", nil, "Glob pattern invalid file names that should be shown")
-	flagSet.StringArrayVar(&args.passfile, "passfile", nil, "Read password from file")
+	flagSet.StringArrayVar(&args.passfile, "passfile", nil, "Ignored: TKFS reads no password")
 
 	flagSet.Uint8Var(&args.longnamemax, "longnamemax", 255, "Hash encrypted names that are longer than this")
 
@@ -258,6 +259,14 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	if len(args.extpass) > 0 && len(args.passfile) != 0 {
 		tlog.Fatal.Printf("The options -extpass and -passfile cannot be used at the same time")
 		os.Exit(exitcodes.Usage)
+	}
+	// The config check (configfile.ContentEncryption) covers a filesystem created with -xchacha;
+	// this covers -init, which would otherwise create one this binary could never mount. A mount
+	// takes its cipher from the config and ignores -xchacha, so a mount with it is not refused.
+	if args.init && args.xchacha && fips140.Enabled() {
+		tlog.Fatal.Printf("-xchacha selects XChaCha20-Poly1305, which is not FIPS 140-3 approved, " +
+			"and this binary runs in FIPS mode")
+		os.Exit(exitcodes.FIPSRefused)
 	}
 	if args.idle < 0 {
 		tlog.Fatal.Printf("Idle timeout cannot be less than 0")
