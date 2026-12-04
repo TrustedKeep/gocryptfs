@@ -92,11 +92,16 @@ type fakeHeartbeater struct {
 	events   []model.TKFSHeartbeatEvent
 	// block, if set, holds every beat until it is closed.
 	block chan struct{}
+	// entered, if set, receives once per beat, before block.
+	entered chan struct{}
 	// eventErr, if set, answers a beat carrying that event with its error.
 	eventErr map[model.TKFSHeartbeatEvent]error
 }
 
 func (f *fakeHeartbeater) Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error) {
+	if f.entered != nil {
+		f.entered <- struct{}{}
+	}
 	if f.block != nil {
 		<-f.block
 	}
@@ -878,6 +883,39 @@ func TestUnmountIsReportedOnlyAfterAMount(t *testing.T) {
 	assertServing(t, m, code, true)
 	if got := hb.events[len(hb.events)-1]; got == model.TKFSEventUnmount {
 		t.Errorf("a suspended mount reported an unmount")
+	}
+}
+
+// A tick running when the mount ends finishes before the unmount report goes out, and no tick follows it.
+func TestUnmountReportWaitsOutARunningTick(t *testing.T) {
+	r := newTestRotator(t, "")
+	hb := &fakeHeartbeater{}
+	m, _ := newTestMonitor(t, r, hb)
+	m.verifyKeyService()
+	hb.entered = make(chan struct{}, 4)
+	hb.block = make(chan struct{})
+
+	ticked := make(chan bool)
+	go func() { ticked <- m.tickUnlessEnded() }()
+	<-hb.entered
+	reported := make(chan struct{})
+	go func() { m.reportUnmount(); close(reported) }()
+	select {
+	case <-hb.entered:
+		t.Fatal("the unmount report went out while a tick was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(hb.block)
+	if !<-ticked {
+		t.Error("the running tick did not run")
+	}
+	<-reported
+	if m.tickUnlessEnded() {
+		t.Error("a tick ran after the unmount report")
+	}
+	want := []model.TKFSHeartbeatEvent{model.TKFSEventMount, model.TKFSEventNone, model.TKFSEventUnmount}
+	if !slices.Equal(hb.events, want) {
+		t.Errorf("events = %v, want %v", hb.events, want)
 	}
 }
 

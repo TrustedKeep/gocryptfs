@@ -90,6 +90,9 @@ type keyServiceMonitor struct {
 	// goroutine that reports the unmount starts; only then is its unmount reported.
 	mountReported bool
 	unmountOnce   sync.Once
+	// tickMu serializes a tick with ending the ticks; ended stops them for good.
+	tickMu sync.Mutex
+	ended  bool
 }
 
 // unmountReportBudget bounds how long ending a mount waits to report it.
@@ -101,15 +104,19 @@ func (m *keyServiceMonitor) report(event model.TKFSHeartbeatEvent) (model.TKFSHe
 	return m.hb.Heartbeat(event, idx, createdAt)
 }
 
-// reportUnmount tells the key service, once and within unmountReportBudget, that a mount it heard of is
-// ending. It is best effort, so a crash or an unreachable key service leaves the mount shown as mounted.
+// reportUnmount ends the ticks and then tells the key service, once and within unmountReportBudget, that
+// a mount it heard of is ending. It is best effort, so a crash or an unreachable key service leaves the
+// mount shown as mounted.
 func (m *keyServiceMonitor) reportUnmount() {
 	m.unmountOnce.Do(func() {
-		if m.hb == nil || !m.mountReported {
-			return
-		}
 		done := make(chan error, 1)
 		go func() {
+			// keep counts any later heartbeat as a running mount, so a tick still running finishes first.
+			m.endTicks()
+			if m.hb == nil || !m.mountReported {
+				done <- nil
+				return
+			}
 			_, err := m.report(model.TKFSEventUnmount)
 			done <- err
 		}()
@@ -202,8 +209,28 @@ func startKeyServiceMonitor(m *keyServiceMonitor) {
 func (m *keyServiceMonitor) run() {
 	for {
 		time.Sleep(heartbeatInterval)
-		m.tick()
+		if !m.tickUnlessEnded() {
+			return
+		}
 	}
+}
+
+// tickUnlessEnded runs one tick unless endTicks has been called, and reports whether it ran.
+func (m *keyServiceMonitor) tickUnlessEnded() bool {
+	m.tickMu.Lock()
+	defer m.tickMu.Unlock()
+	if m.ended {
+		return false
+	}
+	m.tick()
+	return true
+}
+
+// endTicks stops all further ticks, waiting out one that is running.
+func (m *keyServiceMonitor) endTicks() {
+	m.tickMu.Lock()
+	m.ended = true
+	m.tickMu.Unlock()
 }
 
 // tick is one interval's work: the heartbeat, then the op-counter flush. A tick whose heartbeat
