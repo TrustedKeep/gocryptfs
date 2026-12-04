@@ -777,6 +777,12 @@ unmount, the mountpoint is an ordinary directory again. Make it immutable while
 it is empty (`chattr +i MOUNTPOINT`, as root) so that writes into it fail instead
 of landing on the local disk unencrypted; mounting over it still works.
 
+**The process outlives the unmount** by up to about five seconds while it
+reports the unmount to the key service, holding CIPHERDIR's key ring locked so
+that a remount cannot overtake the report. Anything that detaches or reformats
+the storage under CIPHERDIR, such as a script or a volume driver, must wait for
+the process to exit, not only for the unmount to return.
+
 `-mock-kms` is the one mount with no heartbeat, and so neither revocation nor
 rekeying. A filesystem created with `-mock-kms`, which keeps plaintext keys on
 local disk, mounts only when `-mock-kms` is given again (otherwise exit code 1).
