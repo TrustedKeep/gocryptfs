@@ -72,8 +72,8 @@ func (i *instanceIdentity) adopt(id string) error {
 }
 
 // DataKeyConnector is the client side of the KEK data-key API. Both the default gateway
-// connector (mTLS to TrustedGateway) and the -search connector (mTLS + tenant token to the
-// TrustedSearch KMS) implement it; they differ only in endpoint, auth, and cert source. It is
+// connector (mTLS to TrustedGateway) and the -search connector (mTLS to keep with a tenant token,
+// or to Nexus) implement it; they differ only in endpoint, auth, and cert source. It is
 // the sole key provider in the KEK model, replacing the envelope-model KMS connector.
 type DataKeyConnector interface {
 	// GenerateTKFSDataKey mints a fresh data key wrapped by the gateway KEK. Rotation is
@@ -116,8 +116,8 @@ var ErrSharedStorageRefused = fmt.Errorf("%w: it requires instance binding, whic
 // nor an outage.
 var ErrNotImplemented = errors.New("the key service does not implement this route")
 
-// ErrUnauthenticated wraps an HTTP 401: the key service did not accept this instance's credentials
-// (a search mount's tenant token).
+// ErrUnauthenticated wraps an HTTP 401: the key service did not accept this instance's credentials,
+// as when no Nexus user matches a search mount's cert.
 var ErrUnauthenticated = errors.New("the key service did not accept this instance's credentials")
 
 // certRejectionAlerts are the TLS alerts a server sends when it will not accept the client
