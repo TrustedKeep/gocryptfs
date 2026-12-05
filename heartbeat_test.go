@@ -352,8 +352,7 @@ func (f *openFS) Open(_ <-chan struct{}, in *fuse.OpenIn, _ *fuse.OpenOut) fuse.
 func (*openFS) Create(<-chan struct{}, *fuse.CreateIn, string, *fuse.CreateOut) fuse.Status {
 	return fuse.OK
 }
-func (*openFS) Tmpfile(<-chan struct{}, *fuse.CreateIn, *fuse.CreateOut) fuse.Status { return fuse.OK }
-func (*openFS) Release(<-chan struct{}, *fuse.ReleaseIn)                             {}
+func (*openFS) Release(<-chan struct{}, *fuse.ReleaseIn) {}
 
 // dropRecorder records the nodes a keyGate drops, which it does on goroutines of their own.
 type dropRecorder chan uint64
@@ -409,8 +408,7 @@ func TestSuspensionDropsCachedPages(t *testing.T) {
 	release(6)
 	open(failNode)
 	g.Create(nil, &fuse.CreateIn{}, "c", &fuse.CreateOut{EntryOut: fuse.EntryOut{NodeId: 7}})
-	g.Tmpfile(nil, &fuse.CreateIn{}, &fuse.CreateOut{EntryOut: fuse.EntryOut{NodeId: 8}})
-	want := map[uint64]bool{5: true, 7: true, 8: true}
+	want := map[uint64]bool{5: true, 7: true}
 
 	m.tick()
 	assertServing(t, m, code, true)
@@ -468,8 +466,7 @@ func TestGatedFSLetsWritebackThrough(t *testing.T) {
 	g := &gatedFS{RawFileSystem: fuse.NewDefaultRawFileSystem(), gate: new(keyGate)}
 	g.gate.suspended.Store(true)
 	writes := map[string]func(*fuse.WriteIn) fuse.Status{
-		"Write":  func(in *fuse.WriteIn) fuse.Status { _, st := g.Write(nil, in, nil); return st },
-		"Writev": func(in *fuse.WriteIn) fuse.Status { _, st := g.Writev(nil, in, nil); return st },
+		"Write": func(in *fuse.WriteIn) fuse.Status { _, st := g.Write(nil, in, nil); return st },
 	}
 	for name, write := range writes {
 		if st := write(&fuse.WriteIn{WriteFlags: fuse.WRITE_CACHE}); st == suspendedStatus {
