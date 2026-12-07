@@ -6,8 +6,9 @@ Mounts TKFS filesystems in containers on the gatehouse docker stack's network. T
 
 ## Requirements
 
-You need Docker with buildx, FUSE on the host (`/dev/fuse`), openssl and the stack running the TKFS
-servers. Build both stack images from the gatehouse and keep branches with the same TKFS changes as this
+You need Docker with buildx, FUSE on the host (`/dev/fuse`), OpenSSL 3 or later and the stack running the
+TKFS servers. macOS's default `openssl` is LibreSSL, which `certs.sh` refuses: it uses Homebrew's `openssl@3`
+when installed (`brew install openssl@3`), or the binary `OPENSSL` names. Build both stack images from the gatehouse and keep branches with the same TKFS changes as this
 checkout; each is tagged `:local_dev`, which the stack runs:
 
 - the gateway, with gatehouse's `docker/build_images.sh`, which needs the ECR login in gatehouse's
