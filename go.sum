@@ -1,5 +1,5 @@
-github.com/TrustedKeep/tkutils/v2 v2.16.4-0.20261207214215-bca502ef88eb h1:JB3shOD8Gtr9rHhOBPzkFqJg4rwxTu9MjCnoKxgDcAo=
-github.com/TrustedKeep/tkutils/v2 v2.16.4-0.20261207214215-bca502ef88eb/go.mod h1:IkzjjJH6o/N+s7/1R3j043cqN9a7J6d/Q5BiHVSyKEM=
+github.com/TrustedKeep/tkutils/v2 v2.16.4-0.20261208161648-4c34993f4a20 h1:6jwvLIY+RKMWWl7YlE88+UetI45XBrdW74w0od8xLI8=
+github.com/TrustedKeep/tkutils/v2 v2.16.4-0.20261208161648-4c34993f4a20/go.mod h1:IkzjjJH6o/N+s7/1R3j043cqN9a7J6d/Q5BiHVSyKEM=
 github.com/aws/aws-sdk-go-v2 v1.41.7 h1:DWpAJt66FmnnaRIOT/8ASTucrvuDPZASqhhLey6tLY8=
 github.com/aws/aws-sdk-go-v2 v1.41.7/go.mod h1:4LAfZOPHNVNQEckOACQx60Y8pSRjIkNZQz1w92xpMJc=
 github.com/aws/aws-sdk-go-v2/config v1.31.12 h1:pYM1Qgy0dKZLHX2cXslNacbcEFMkDMl+Bcj5ROuS6p8=

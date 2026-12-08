@@ -148,7 +148,7 @@ func (g *gwConnector) load() error {
 
 // transportKemType identifies the transit-wrap algorithm sent on the wire as TransportAlg; the
 // wrap/unwrap protocol lives in model.NewTransportKey / model.TransitWrap / model.TransitUnwrap
-// (ML-KEM-1024, then HKDF-SHA256 and AES-256-GCM). It is the only algorithm the key services accept.
+// (ML-KEM-1024, then HKDF-SHA384 and AES-256-GCM). It is the only algorithm the key services accept.
 const transportKemType = kem.MLKEM1024
 
 // newTransport mints a fresh ephemeral transport key for a single data-key call. The peer wraps the
