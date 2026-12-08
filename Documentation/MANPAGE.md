@@ -107,6 +107,11 @@ Obsolete and ignored on gocryptfs v2.2 and later.
 See https://github.com/rfjakob/gocryptfs/commit/f3c777d5eaa682d878c638192311e52f9c204294
 and https://github.com/rfjakob/gocryptfs/issues/596 for background info.
 
+#### -gateway-host string
+Host:port of the TrustedGateway's TKFS data-key listener, by default this
+host's IP on port 7083. It is recorded in `gocryptfs.conf`, and every mount
+uses the recorded one.
+
 #### -longnamemax
 
     integer value, allowed range 62...255
@@ -129,6 +134,17 @@ Example:
 
     -longnamemax 100
 
+#### -mock-aws
+Prove a fixed, fake EC2 instance instead of reading the instance metadata
+service, for development. It is recorded in `gocryptfs.conf`; see INSTANCE
+BINDING.
+
+#### -mock-kms
+Keep the keys in a local mock key store instead of the key service, for
+development and testing only: the store holds the keys in plaintext, and a mount
+has no heartbeat, revocation or rekey. A filesystem created with it mounts only
+when `-mock-kms` is given again.
+
 #### -plaintextnames
 Do not encrypt file names and symlink targets.
 
@@ -142,15 +158,19 @@ rather than from the command line. Upstream keeps it reachable for config-less
 mounts (`-masterkey`, `-zerokey`), neither of which exists here, so there is no
 path on which it can matter. It is kept for upstream parity.
 
+#### -search
+Get the keys from TrustedSearch's key service, keep or Nexus, with the
+credentials TrustedSearch writes to its ramdisk, instead of from a gateway.
+TrustedSearch creates its index filesystem with it. It is recorded in
+`gocryptfs.conf`.
+
 #### -xchacha
 Use XChaCha20-Poly1305 file content encryption. This should be much faster
 than AES-GCM on CPUs that lack AES acceleration.
 
 Run `gocryptfs -speed` to find out if and how much faster.
 
-The FIPS 140-3 module does not approve XChaCha20-Poly1305. A binary built in
-FIPS mode (`GOFIPS140`) refuses `-init -xchacha`, and refuses to mount a
-filesystem created with it, with exit code 38.
+FIPS mode refuses it with exit code 38; see FIPS MODE.
 
 MOUNT OPTIONS
 =============
@@ -256,6 +276,10 @@ same name. By default, CIPHERDIR is used.
 
 #### -fusedebug
 Enable fuse library debug output.
+
+#### -gateway-cert-dir string
+Directory holding the mTLS material for the gateway: `tls.crt`, `tls.key` and
+`ca.crt`. Required to mount or check a filesystem that uses a gateway.
 
 #### -health-check-port int
 Serve an HTTP liveness endpoint on this port (default 8000); any request gets
@@ -702,6 +726,23 @@ or IMDSv2 with a hop limit of 2 or more.
 With `-mock-aws` (given at `-init`) the mount proves a fixed, fake instance
 signed by a test key instead, which only a key service given that test key's
 certificate accepts.
+
+FIPS MODE
+=========
+
+A binary runs in FIPS mode when it is built with `GOFIPS140`, unless run with
+`GODEBUG=fips140=off`, or when it is run with `GODEBUG=fips140=on` or
+`GODEBUG=fips140=only`. `gocryptfs -h` says whether it does.
+
+In FIPS mode, file content is encrypted only with AES-GCM, which the FIPS 140-3
+module approves. It does not approve XChaCha20-Poly1305, so `-init -xchacha` is
+refused, and so are a mount and `-fsck` of a filesystem created with it, with
+**exit code 38**. `-speed` shows it as N/A.
+
+FIPS mode approaches FIPS 140-3 compliance but does not reach it. File names
+(unless created with `-plaintextnames`) and xattr names are encrypted with EME, a
+wide-block mode built on AES that FIPS 140-3 does not approve, and `-init`, a
+mount and `-fsck` in FIPS mode log this when they start.
 
 EXIT CODES
 ==========

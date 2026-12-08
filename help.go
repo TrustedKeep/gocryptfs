@@ -1,13 +1,14 @@
 package main
 
 import (
+	"crypto/fips140"
 	"fmt"
 
 	"github.com/rfjakob/gocryptfs/v2/internal/tlog"
 )
 
 const tUsage = "" +
-	"Usage: " + tlog.ProgramName + " -init|-passwd|-info [OPTIONS] CIPHERDIR\n" +
+	"Usage: " + tlog.ProgramName + " -init|-info|-fsck [OPTIONS] CIPHERDIR\n" +
 	"  or   " + tlog.ProgramName + " [OPTIONS] CIPHERDIR MOUNTPOINT\n"
 
 // helpShort is what gets displayed when passed "-h" or on syntax error.
@@ -31,6 +32,7 @@ Common Options (use -hh to show all):
   -version           Print version information
   --                 Stop option parsing
 `)
+	printFIPSHelp()
 }
 
 // helpLong gets only displayed on "-hh"
@@ -44,4 +46,20 @@ Notes: All options can equivalently use "-" (single dash) or "--" (double dash).
 `)
 	fmt.Printf("\nOptions:\n")
 	flagSet.PrintDefaults()
+	printFIPSHelp()
+}
+
+// printFIPSHelp describes FIPS mode and says whether this binary runs in it.
+func printFIPSHelp() {
+	state := "does not run"
+	if fips140.Enabled() {
+		state = "runs"
+	}
+	fmt.Printf(`
+FIPS mode (a GOFIPS140 build, or GODEBUG=fips140=on):
+  File content uses only AES-GCM, and -xchacha is refused. File and xattr names
+  are still encrypted with EME, which FIPS 140-3 does not approve, so FIPS mode
+  approaches FIPS 140-3 compliance but does not reach it.
+  This binary %s in FIPS mode.
+`, state)
 }

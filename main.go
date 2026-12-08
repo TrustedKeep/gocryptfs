@@ -4,6 +4,7 @@
 package main
 
 import (
+	"crypto/fips140"
 	"log"
 	"os"
 	"path/filepath"
@@ -145,6 +146,10 @@ func main() {
 	}
 	// Operation flags
 	nOps := countOpFlags(&args)
+	if fips140.Enabled() && !args.info {
+		tlog.Info.Printf("FIPS mode: file content uses only AES-GCM, but file and xattr names are encrypted " +
+			"with EME, which FIPS 140-3 does not approve, so TKFS is not fully FIPS 140-3 compliant")
+	}
 	if nOps == 0 {
 		// Default operation: mount.
 		if flagSet.NArg() != 2 {
@@ -159,11 +164,11 @@ func main() {
 		return
 	}
 	if nOps > 1 {
-		tlog.Fatal.Printf("At most one of -info, -init, -passwd, -fsck is allowed")
+		tlog.Fatal.Printf("At most one of -info, -init, -fsck is allowed")
 		os.Exit(exitcodes.Usage)
 	}
 	if flagSet.NArg() != 1 {
-		tlog.Fatal.Printf("The options -info, -init, -passwd, -fsck take exactly one argument, %d given",
+		tlog.Fatal.Printf("The options -info, -init, -fsck take exactly one argument, %d given",
 			flagSet.NArg())
 		os.Exit(exitcodes.Usage)
 	}

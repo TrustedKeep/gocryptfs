@@ -176,7 +176,7 @@ func unwrapTransit(tk *model.TransportKey, wrapped []byte) ([]byte, error) {
 // GenerateTKFSDataKey mints a fresh gateway-wrapped master key. The plaintext key comes back
 // wrapped to a per-call ephemeral transport key (never in the clear); we unwrap it in memory.
 func (g *gwConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
-	k, pubPEM, err := newTransport()
+	k, pub, err := newTransport()
 	if err != nil {
 		return TKFSDataKey{}, fmt.Errorf("gateway generate: transport keygen: %w", err)
 	}
@@ -186,7 +186,7 @@ func (g *gwConnector) GenerateTKFSDataKey() (TKFSDataKey, error) {
 		NodeID:          g.nodeID,
 		KekID:           g.identity.get(),
 		TransportAlg:    uint16(transportKemType),
-		TransportPubKey: pubPEM,
+		TransportPubKey: pub,
 		Identity:        g.machine(),
 		SharedStorage:   g.sharedStorage,
 	}
@@ -218,7 +218,7 @@ func (g *gwConnector) UnwrapTKFSDataKey(keyID string, ciphertext []byte) ([]byte
 	if keyID == "" {
 		return nil, fmt.Errorf("gateway unwrap: empty key id")
 	}
-	k, pubPEM, err := newTransport()
+	k, pub, err := newTransport()
 	if err != nil {
 		return nil, fmt.Errorf("gateway unwrap: transport keygen: %w", err)
 	}
@@ -227,7 +227,7 @@ func (g *gwConnector) UnwrapTKFSDataKey(keyID string, ciphertext []byte) ([]byte
 		KeyID:           keyID,
 		Ciphertext:      ciphertext,
 		TransportAlg:    uint16(transportKemType),
-		TransportPubKey: pubPEM,
+		TransportPubKey: pub,
 		Identity:        g.machine(),
 		SharedStorage:   g.sharedStorage,
 	}

@@ -55,17 +55,17 @@ func Run() {
 	fmt.Printf("cpu: %s%s\n", cpu, aes)
 
 	bTable := []struct {
-		name      string
+		algo      cryptocore.AEADTypeEnum
 		f         func(*testing.B)
 		preferred bool
 	}{
-		{name: cryptocore.BackendGoGCM.Algo, f: bGoGCM, preferred: true},
-		{name: cryptocore.BackendXChaCha20Poly1305.Algo, f: bXchacha20poly1305, preferred: false},
+		{algo: cryptocore.BackendGoGCM, f: bGoGCM, preferred: true},
+		{algo: cryptocore.BackendXChaCha20Poly1305, f: bXchacha20poly1305, preferred: false},
 	}
 	testing.Init()
 	for _, b := range bTable {
-		fmt.Printf("%-26s\t", b.name)
-		if b.name != cryptocore.BackendGoGCM.Algo && fips140.Enabled() {
+		fmt.Printf("%-26s\t", b.algo.Algo)
+		if fips140.Enabled() && !b.algo.FIPSApproved() {
 			fmt.Printf("    N/A (not FIPS 140-3 approved)\n")
 			continue
 		}

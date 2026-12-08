@@ -35,7 +35,7 @@ Initialize Filesystem
 * 0 = success
 * 6 = CIPHERDIR is invalid: not an empty directory
 * 24 = could not create gocryptfs.conf
-* 38 = `-xchacha` was given to a binary built in FIPS mode
+* 38 = `-xchacha` was given to a binary running in FIPS mode
 * other = please inspect the message
 
 Mount
