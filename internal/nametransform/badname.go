@@ -2,6 +2,7 @@ package nametransform
 
 import (
 	"crypto/aes"
+	"errors"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -77,6 +78,9 @@ func (n *NameTransform) decryptBadname(cipherName string, iv []byte, keyIdx uint
 				res, err := n.decryptName(cipherName[:charpos], iv, keyIdx)
 				if err == nil {
 					return res + cipherName[charpos:] + BadnameSuffix, nil
+				}
+				if errors.Is(err, ErrKeyMissing) {
+					return "", err
 				}
 			}
 			return cipherName + BadnameSuffix, nil

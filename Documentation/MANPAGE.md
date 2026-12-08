@@ -150,7 +150,7 @@ Run `gocryptfs -speed` to find out if and how much faster.
 
 The FIPS 140-3 module does not approve XChaCha20-Poly1305. A binary built in
 FIPS mode (`GOFIPS140`) refuses `-init -xchacha`, and refuses to mount a
-filesystem created with it, with exit code 37.
+filesystem created with it, with exit code 38.
 
 MOUNT OPTIONS
 =============
@@ -193,6 +193,9 @@ Syncthing sync conflicts:
 Show all invalid filenames:
 
     -badname '*'
+
+Names under a key-ring index this mount holds no key for are not bad names:
+listing their directory fails with EIO, with or without `-badname`.
 
 #### -context string
 Set the SELinux context. See mount(8) for details.
@@ -303,9 +306,10 @@ Identify this mount to the key service, which records it and lets an
 administrator block by it. "-init" records a NodeID in the config (a random one
 by default), and a mount uses that unless "-node-id" overrides it.
 
-With "-sharedstorage", give every mount of a cipherdir running at the same time
-its own NodeID. A writable mount using a live writable mount's NodeID warns and
-mounts, and the key service sees the two as one instance.
+Give every mount of a cipherdir running at the same time its own NodeID, or the
+key service sees them as one instance. A writable mount using a live writable
+mount's NodeID is refused (**exit code 37**), with or without "-sharedstorage";
+a read-only mount is not checked.
 
 #### -nodev
 See `-dev, -nodev`.
@@ -374,14 +378,16 @@ re-encrypted — so a file written before a rotation keeps its untouched blocks 
 the old key, while every block a later write touches is sealed under the new one.
 
 0 means unset and uses the default; there is no value that disables automatic
-rotation, and a negative one is a usage error. `-ro` suppresses it, because a
-read-only mount performs no encrypt operations and may not write the cipherdir.
+rotation. A negative value or one above the default is a usage error. `-ro`
+suppresses it, because a read-only mount performs no encrypt operations and may
+not write the cipherdir.
 
 **Failing to keep the count suspends the mount** (see KEY-SERVICE HEARTBEAT)
 rather than carrying on under a key whose budget nothing can account for:
 either the counter could not be persisted, or the threshold rotation failed,
-three intervals in a row. A refusal, or a key ring that cannot take or persist
-the new key, suspends it at once. The usual causes are an unreachable gateway
+three intervals in a row. A refusal, a new key wrapped under a KEK other than
+the filesystem's, or a key ring that cannot take or persist the new key,
+suspends it at once. The usual causes are an unreachable gateway
 and an unwritable cipherdir. Before mounting, the same failures end the mount
 (**exit code 34**, or 33 for a refusal, 35 for a `-sharedstorage` refusal).
 
@@ -437,9 +443,9 @@ attributes, byte-range locks and inode numbers that every mount shares, without
 which two mounts setting a file's first xattr at once can leave its xattrs
 failing with EIO. AWS EFS provides the first and has no xattrs. It also needs a
 config file of the same format as the other mounts' (a read-only mount only
-warns). Give each mount its own NodeID (see "-node-id"): mounts sharing one
-report to the key service as one instance. On one host each also needs its own
-"-ctlsock" path and "-health-check-port".
+warns). Give each mount its own NodeID (see "-node-id"): a writable mount
+reusing a live one's is refused. On one host each also needs its own "-ctlsock"
+path and "-health-check-port".
 
 Without "-sharedstorage", a mount that finds a key-ring entry it did not write,
 which another host sharing the storage published, is suspended until it is
@@ -597,9 +603,10 @@ the mount, so it listens on no inbound port for this. A rekey that arrives
 while the instance is down is collected when it returns. A rotation that cannot
 get a new key is retried at the next heartbeat; three failures in a row suspend
 the mount rather than leaving it writing under a key it was told to stop using.
-A refusal suspends it at once, as does a key ring that cannot take or persist
-the new key. `-ro` suppresses the rotation, as it does
-the op counter's, and the request stays pending for a writable mount.
+A refusal suspends it at once, as does a new key wrapped under a KEK other than
+the filesystem's, or a key ring that cannot take or persist the new key. `-ro`
+suppresses the rotation, as it does the op counter's, and the request stays
+pending for a writable mount.
 
 **The first heartbeat is sent before anything is mounted.** A key service that
 refuses it, or rejects the instance's token, fails the mount outright (**exit
@@ -651,6 +658,13 @@ after a crash or a failure before mounting, and after a stop or an `-idle`
 unmount, the mountpoint is an ordinary directory again. Make it immutable while
 it is empty (`chattr +i MOUNTPOINT`, as root) so that writes into it fail instead
 of landing on the local disk unencrypted; mounting over it still works.
+
+**The process outlives the unmount** by up to about five seconds while it
+reports the unmount to the key service, holding CIPHERDIR's key ring and, for a
+writable mount, its NodeID locked so that a remount cannot overtake the report.
+Anything that detaches or reformats the storage under CIPHERDIR, such as a
+script or a volume driver, must wait for the process to exit, not only for the
+unmount to return.
 
 `-mock-kms` is the one mount with no heartbeat, and so neither revocation nor
 rekeying. A filesystem created with `-mock-kms`, which keeps plaintext keys on
@@ -704,11 +718,12 @@ EXIT CODES
 34: before mounting, the key operation counter could not be persisted, or a rotation failed other than by a refusal — the op threshold's or a rekey's  
 35: before mounting, a gateway that requires instance binding refused this `-sharedstorage` mount  
 36: before mounting, the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal  
-37: the binary runs in FIPS mode, and `-init -xchacha` or the filesystem asked for XChaCha20-Poly1305  
+37: another writable mount of the filesystem, on this host or another sharing its storage, is using this mount's NodeID  
+38: the binary runs in FIPS mode, and `-init -xchacha` or the filesystem asked for XChaCha20-Poly1305  
 other: please check the error message
 
 Once mounted, none of these end the mount; it is suspended instead. A systemd
-unit should set `RestartPreventExitStatus=33 35 37`, so a mount refused at start is
+unit should set `RestartPreventExitStatus=33 35 38`, so a mount refused at start is
 not restarted into the same answer.
 
 See also: https://github.com/rfjakob/gocryptfs/blob/master/internal/exitcodes/exitcodes.go

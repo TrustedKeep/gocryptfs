@@ -85,13 +85,17 @@ func doMount(args *argContainer) {
 			tlog.Fatal.Printf("-sharedstorage needs hard links in the key ring's directory: %v", err)
 			os.Exit(exitcodes.Usage)
 		}
+	}
+	if !args.ro {
 		// The wait covers a previous mount with this NodeID still reporting its unmount.
 		nodeLock, err := configfile.LockNodeID(args.cipherdir, nodeID, unmountReportBudget+time.Second)
 		if errors.Is(err, configfile.ErrNodeIDInUse) {
-			tlog.Warn.Printf("Another mount of %s is using NodeID %q, so the key service sees both as one instance; "+
-				"give each -sharedstorage mount its own -node-id", args.cipherdir, nodeID)
+			tlog.Fatal.Printf("Another mount of %s is using NodeID %q, "+
+				"give each mount its own -node-id", args.cipherdir, nodeID)
+			os.Exit(exitcodes.NodeIDInUse)
 		} else if err != nil {
-			tlog.Warn.Printf("Cannot lock NodeID %q, so a second mount using it would go unnoticed: %v", nodeID, err)
+			tlog.Fatal.Printf("Cannot lock NodeID %q to check for another mount using it: %v", nodeID, err)
+			os.Exit(exitcodes.Other)
 		}
 		defer nodeLock.Close()
 	}

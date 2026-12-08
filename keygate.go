@@ -297,17 +297,6 @@ func (g *gatedFS) Create(c <-chan struct{}, in *fuse.CreateIn, name string, out 
 	return st
 }
 
-func (g *gatedFS) Tmpfile(c <-chan struct{}, in *fuse.CreateIn, out *fuse.CreateOut) fuse.Status {
-	if g.refused() {
-		return suspendedStatus
-	}
-	st := g.RawFileSystem.Tmpfile(c, in, out)
-	if st.Ok() {
-		g.gate.opened(out.NodeId)
-	}
-	return st
-}
-
 func (g *gatedFS) Open(c <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
 	if g.refused() {
 		return suspendedStatus
@@ -350,13 +339,6 @@ func (g *gatedFS) Write(c <-chan struct{}, in *fuse.WriteIn, data []byte) (uint3
 		return 0, suspendedStatus
 	}
 	return g.RawFileSystem.Write(c, in, data)
-}
-
-func (g *gatedFS) Writev(c <-chan struct{}, in *fuse.WriteIn, data [][]byte) (uint32, fuse.Status) {
-	if !writeback(in) && g.refused() {
-		return 0, suspendedStatus
-	}
-	return g.RawFileSystem.Writev(c, in, data)
 }
 
 func (g *gatedFS) CopyFileRange(c <-chan struct{}, in *fuse.CopyFileRangeIn) (uint32, fuse.Status) {

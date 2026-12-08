@@ -43,7 +43,8 @@ instance records. `test` can be rerun on the same filesystem, and leaves both mo
 - keep records **a** and **b** as two instances of one KEK, each with its own DN, and flags both as shared storage.
 - Each reads what the other writes: new files, an append to the other's file, a file in the other's directory, and
   25 files each written by both at once.
-- A mount without `-sharedstorage` next to them exits 32, and they keep serving.
+- A mount without `-sharedstorage` next to them exits 32, a second mount using **a**'s NodeID exits 37, and they keep
+  serving.
 - A rekey of **a** through the admin API rotates at its remount, and **a** writes under the new key. **b**, untouched
   meanwhile, learns it from its 10-second poll within 30 seconds and writes under it too, and **a** reads what it
   wrote. Both are checked on the key index stamped on the block in the cipher file.
@@ -52,5 +53,6 @@ instance records. `test` can be rerun on the same filesystem, and leaves both mo
   everything back.
 - keep records both unmounts, and `-fsck` finds no errors with both unmounted.
 
-Not covered: a gateway requiring binding, which refuses a `-sharedstorage` mount with exit 35 (TESTING.md step 10
-turns binding on).
+`test` runs with binding off. To check the refusal, recreate the gateway with `TKFS_REQUIRE_BINDING=true` (TESTING.md
+step 10) and run `up`. It stops at **a**'s mount, which exits 35, and the log it prints ends with "the gateway refused
+this instance: it requires instance binding, which a -sharedstorage mount cannot keep".

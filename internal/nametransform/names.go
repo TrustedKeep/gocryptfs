@@ -167,7 +167,9 @@ func (n *NameTransform) emeCipher(keyIdx uint16) (*eme.EMECipher, error) {
 // filename "cipherName", and failing that checks if it can be bypassed
 func (n *NameTransform) DecryptName(cipherName string, iv []byte, keyIdx uint16) (string, error) {
 	res, err := n.decryptName(cipherName, iv, keyIdx)
-	if err != nil && n.HaveBadnamePatterns() {
+	// -badname is for corrupt names. A name under a key this mount doesn't hold isn't corrupt, so it skips
+	// -badname and fails as ErrKeyMissing.
+	if err != nil && n.HaveBadnamePatterns() && !errors.Is(err, ErrKeyMissing) {
 		res, err = n.decryptBadname(cipherName, iv, keyIdx)
 	}
 	if err != nil {

@@ -270,6 +270,7 @@ func TestSearchConnectorNexusReload(t *testing.T) {
 	writeSearchRamdisk(t, dir, "first", "")
 	writeSearchFiles(t, dir, map[string][]byte{
 		searchProviderFile: []byte(searchProviderNexus), searchNamespaceFile: []byte("ns-1"),
+		searchHostsFile: []byte(`["nexus-1:9082"]`),
 	})
 	s := &searchConnector{nodeID: "node-1"}
 	if err := s.load(dir); err != nil {
@@ -353,6 +354,27 @@ func TestSearchConnectorGenerateStamp(t *testing.T) {
 	}
 	if !dk.CreatedAt.Equal(testCreatedAt) {
 		t.Errorf("CreatedAt = %v, want the key service's %v", dk.CreatedAt, testCreatedAt)
+	}
+}
+
+// A rotation answered under a KEK other than the adopted identity is ErrIdentityMismatch.
+func TestSearchConnectorGenerateIdentityMismatch(t *testing.T) {
+	s := newTestSearchConnector(func(r *http.Request) (*http.Response, error) {
+		var req model.TKFSDataKeyGenerateRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		wrapped, err := wrapForTransport(req.TransportAlg, req.TransportPubKey, make([]byte, tkfsDataKeyLength))
+		if err != nil {
+			return nil, err
+		}
+		return jsonResponse(http.StatusOK, model.TKFSDataKeyGenerateResponse{
+			KeyID: "kek-other", Ciphertext: []byte("ct"), TransitWrappedKey: wrapped, CreatedAt: testCreatedAt,
+		}), nil
+	})
+	if err := s.AdoptIdentity("kek-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GenerateTKFSDataKey(); !errors.Is(err, ErrIdentityMismatch) {
+		t.Errorf("generate under another KEK = %v, want ErrIdentityMismatch", err)
 	}
 }
 
@@ -448,6 +470,13 @@ func TestSearchConnectorLoadProvider(t *testing.T) {
 	}
 	if bare.provider != nexusSearch || bare.auth != "" {
 		t.Errorf("nexus without a namespace loaded provider=%s auth=%q", bare.provider.name, bare.auth)
+	}
+	for _, hosts := range []string{`["nexus-1"]`, `["nexus-1:9082", "nexus-2:"]`} {
+		if err := (&searchConnector{}).load(writeRamdisk(t, map[string]string{
+			searchProviderFile: searchProviderNexus, searchHostsFile: hosts,
+		})); err == nil {
+			t.Errorf("nexus hosts %s: a host without a port must fail", hosts)
+		}
 	}
 }
 

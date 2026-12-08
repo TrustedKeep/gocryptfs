@@ -3,10 +3,10 @@ module github.com/rfjakob/gocryptfs/v2
 go 1.27
 
 require (
-	github.com/TrustedKeep/tkutils/v2 v2.16.4-0.20261208161648-4c34993f4a20
+	github.com/TrustedKeep/tkutils/v2 v2.17.1-0.20261208185305-ae6d78bc0796
 	github.com/coreos/go-systemd v0.0.0-20191104093116-d3cd4ed1dbcf
 	github.com/google/uuid v1.6.0
-	github.com/hanwen/go-fuse/v2 v2.12.1
+	github.com/hanwen/go-fuse/v2 v2.11.0
 	github.com/moby/sys/mountinfo v0.7.2
 	github.com/pkg/xattr v0.4.9
 	github.com/rfjakob/eme v1.1.2

@@ -42,7 +42,7 @@ const ringRefreshInterval = 10 * time.Second
 
 // defaultRotateOpThreshold is how many encrypt operations one data key covers before the mount
 // rotates to a fresh one — about 4.4 TB at the default block size. A quarter of NIST's 2^32 bound
-// for random 96-bit IVs.
+// for random 96-bit IVs. It is also the ceiling: -rotate-op-threshold may only lower it.
 const defaultRotateOpThreshold = 1 << 30
 
 // resolveRotateOpThreshold maps a -rotate-op-threshold value onto the threshold to use. Zero is
@@ -100,6 +100,9 @@ type keyServiceMonitor struct {
 	// goroutine that reports the unmount starts; only then is its unmount reported.
 	mountReported bool
 	unmountOnce   sync.Once
+	// tickMu serializes a tick with ending the ticks; ended stops them for good.
+	tickMu sync.Mutex
+	ended  bool
 }
 
 // unmountReportBudget bounds how long ending a mount waits to report it.
@@ -112,15 +115,19 @@ func (m *keyServiceMonitor) report(event model.TKFSHeartbeatEvent) (model.TKFSHe
 	return resp, idx, err
 }
 
-// reportUnmount tells the key service, once and within unmountReportBudget, that a mount it heard of is
-// ending. It is best effort, so a crash or an unreachable key service leaves the mount shown as mounted.
+// reportUnmount ends the ticks and then tells the key service, once and within unmountReportBudget, that
+// a mount it heard of is ending. It is best effort, so a crash or an unreachable key service leaves the
+// mount shown as mounted.
 func (m *keyServiceMonitor) reportUnmount() {
 	m.unmountOnce.Do(func() {
-		if m.hb == nil || !m.mountReported {
-			return
-		}
 		done := make(chan error, 1)
 		go func() {
+			// keep counts any later heartbeat as a running mount, so a tick still running finishes first.
+			m.endTicks()
+			if m.hb == nil || !m.mountReported {
+				done <- nil
+				return
+			}
 			_, _, err := m.report(model.TKFSEventUnmount)
 			done <- err
 		}()
@@ -223,7 +230,9 @@ func (m *keyServiceMonitor) run() {
 		case <-refresh.C:
 			m.refreshRing()
 		case <-beat.C:
-			m.tick()
+			if !m.tickUnlessEnded() {
+				return
+			}
 		}
 	}
 }
@@ -245,6 +254,24 @@ func (m *keyServiceMonitor) refreshRing() {
 		tlog.Fatal.Printf("Key ring: %v", m.ringFault)
 	}
 	m.suspendIfDue()
+}
+
+// tickUnlessEnded runs one tick unless endTicks has been called, and reports whether it ran.
+func (m *keyServiceMonitor) tickUnlessEnded() bool {
+	m.tickMu.Lock()
+	defer m.tickMu.Unlock()
+	if m.ended {
+		return false
+	}
+	m.tick()
+	return true
+}
+
+// endTicks stops all further ticks, waiting out one that is running.
+func (m *keyServiceMonitor) endTicks() {
+	m.tickMu.Lock()
+	m.ended = true
+	m.tickMu.Unlock()
 }
 
 // tick is one interval's work: the heartbeat, then the op-counter flush. A tick whose heartbeat

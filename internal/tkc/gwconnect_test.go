@@ -425,6 +425,32 @@ func TestGatewayConnectorRejectsAnUnstampedKey(t *testing.T) {
 	}
 }
 
+// A rotation answered under a KEK other than the adopted identity is ErrIdentityMismatch, which the
+// rotator treats as fatal rather than an outage.
+func TestGatewayConnectorGenerateIdentityMismatch(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req model.TKFSDataKeyGenerateRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		wrapped, err := wrapForTransport(req.TransportAlg, req.TransportPubKey, make([]byte, tkfsDataKeyLength))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(model.TKFSDataKeyGenerateResponse{
+			KeyID: "kek-other", Ciphertext: []byte("ct"), TransitWrappedKey: wrapped, CreatedAt: testCreatedAt,
+		})
+	}))
+	defer ts.Close()
+
+	g := newTestGWConnector(ts, "node-1")
+	if err := g.AdoptIdentity("kek-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.GenerateTKFSDataKey(); !errors.Is(err, ErrIdentityMismatch) {
+		t.Errorf("generate under another KEK = %v, want ErrIdentityMismatch", err)
+	}
+}
+
 // A gateway 5xx whose body quotes an upstream TLS failure is an outage, not this instance's
 // credentials being rejected: only a failed request is checked for a TLS alert.
 func TestGatewayErrorBodyIsNotACredentialRejection(t *testing.T) {

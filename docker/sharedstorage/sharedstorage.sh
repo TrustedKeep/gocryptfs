@@ -149,7 +149,7 @@ setup_policy() {
     call -X POST --data-binary @"${TKFS_CERTS}/tkfs_ca.crt" "${ADMIN_URL}/ca" >/dev/null || die "could not add the TKFS CA"
   fi
   for h in a b; do
-    call -X PUT "${ADMIN_URL}/acl/$(printf %s "$(dn_of "${h}")" | jq -sRr @uri)" >/dev/null || die "could not allow $(dn_of "${h}")"
+    call -X PUT "${ADMIN_URL}/acl?dn=$(printf %s "$(dn_of "${h}")" | jq -sRr @uri)" >/dev/null || die "could not allow $(dn_of "${h}")"
   done
 }
 
@@ -196,8 +196,9 @@ mount_bg() {
 }
 
 # umount_wait unmounts and waits for the process, which reports the unmount to the key service on the way out.
+# Some hosts deny fusermount3 inside the container, where a plain umount works.
 umount_wait() {
-  in_c "$1" "fusermount3 -u ${MNT} 2>/dev/null; for i in \$(seq 1 80); do pgrep -x gocryptfs >/dev/null || exit 0; sleep 0.25; done; exit 1"
+  in_c "$1" "fusermount3 -u ${MNT} 2>/dev/null || umount ${MNT} 2>/dev/null; for i in \$(seq 1 80); do pgrep -x gocryptfs >/dev/null || exit 0; sleep 0.25; done; exit 1"
 }
 
 # fg_exit runs a foreground mount that should be refused and prints its exit code.
@@ -323,7 +324,9 @@ shared_test() {
 
   check "a mount without -sharedstorage next to them exits 32" \
     [ "$(fg_exit a "-node-id shared-x -gateway-cert-dir /tkfs/certs/$(cert_of a)" /m/excl)" = 32 ]
-  check "a and b still serve after it" both_read "a-${RUN}" "from a, then b"
+  check "a -sharedstorage mount in b using a's NodeID exits 37" \
+    [ "$(fg_exit b "-sharedstorage -node-id $(node_of a) -gateway-cert-dir /tkfs/certs/$(cert_of b)" /m/dup)" = 37 ]
+  check "a and b still serve after them" both_read "a-${RUN}" "from a, then b"
 
   next=$((idx + 1))
   admin POST "/instance/${KEK}/$(jq -r .ID <<<"${ra}")/rekey" >/dev/null || abort "the rekey request failed"

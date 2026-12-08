@@ -130,6 +130,8 @@ type fakeHeartbeater struct {
 	events   []model.TKFSHeartbeatEvent
 	// block, if set, holds every beat until it is closed.
 	block chan struct{}
+	// entered, if set, receives once per beat, before block.
+	entered chan struct{}
 	// eventErr, if set, answers a beat carrying that event with its error.
 	eventErr map[model.TKFSHeartbeatEvent]error
 	// rekeyUntil, if set, answers a rekey while the reported index is below it, as keep holds a
@@ -138,6 +140,9 @@ type fakeHeartbeater struct {
 }
 
 func (f *fakeHeartbeater) Heartbeat(event model.TKFSHeartbeatEvent, keyIdx uint16, keyCreatedAt time.Time) (model.TKFSHeartbeatResponse, error) {
+	if f.entered != nil {
+		f.entered <- struct{}{}
+	}
 	if f.block != nil {
 		<-f.block
 	}
@@ -395,8 +400,7 @@ func (f *openFS) Open(_ <-chan struct{}, in *fuse.OpenIn, _ *fuse.OpenOut) fuse.
 func (*openFS) Create(<-chan struct{}, *fuse.CreateIn, string, *fuse.CreateOut) fuse.Status {
 	return fuse.OK
 }
-func (*openFS) Tmpfile(<-chan struct{}, *fuse.CreateIn, *fuse.CreateOut) fuse.Status { return fuse.OK }
-func (*openFS) Release(<-chan struct{}, *fuse.ReleaseIn)                             {}
+func (*openFS) Release(<-chan struct{}, *fuse.ReleaseIn) {}
 
 // dropRecorder records the nodes a keyGate drops, which it does on goroutines of their own.
 type dropRecorder chan uint64
@@ -452,8 +456,7 @@ func TestSuspensionDropsCachedPages(t *testing.T) {
 	release(6)
 	open(failNode)
 	g.Create(nil, &fuse.CreateIn{}, "c", &fuse.CreateOut{EntryOut: fuse.EntryOut{NodeId: 7}})
-	g.Tmpfile(nil, &fuse.CreateIn{}, &fuse.CreateOut{EntryOut: fuse.EntryOut{NodeId: 8}})
-	want := map[uint64]bool{5: true, 7: true, 8: true}
+	want := map[uint64]bool{5: true, 7: true}
 
 	m.tick()
 	assertServing(t, m, code, true)
@@ -511,8 +514,7 @@ func TestGatedFSLetsWritebackThrough(t *testing.T) {
 	g := &gatedFS{RawFileSystem: fuse.NewDefaultRawFileSystem(), gate: new(keyGate)}
 	g.gate.suspended.Store(true)
 	writes := map[string]func(*fuse.WriteIn) fuse.Status{
-		"Write":  func(in *fuse.WriteIn) fuse.Status { _, st := g.Write(nil, in, nil); return st },
-		"Writev": func(in *fuse.WriteIn) fuse.Status { _, st := g.Writev(nil, in, nil); return st },
+		"Write": func(in *fuse.WriteIn) fuse.Status { _, st := g.Write(nil, in, nil); return st },
 	}
 	for name, write := range writes {
 		if st := write(&fuse.WriteIn{WriteFlags: fuse.WRITE_CACHE}); st == suspendedStatus {
@@ -618,6 +620,22 @@ func TestHeartbeatRekeyFatalFailureSuspends(t *testing.T) {
 	m, code := newTestMonitor(t, r, hb)
 	m.tick()
 	assertServing(t, m, code, true)
+}
+
+// A real mount's connector holds the ring's KEK, so it refuses a key under another one inside generate.
+// That suspends at once too, rather than striking.
+func TestHeartbeatRekeyIdentityMismatchSuspends(t *testing.T) {
+	r, dir := newTestRotator(t, "")
+	r.generate = func() (tkc.TKFSDataKey, error) {
+		return tkc.TKFSDataKey{}, fmt.Errorf("gateway generate: %w", tkc.ErrIdentityMismatch)
+	}
+	hb := &fakeHeartbeater{answer: model.TKFSHeartbeatResponse{Command: model.TKFSCommandRekey}}
+	m, code := newTestMonitor(t, r, hb)
+	m.tick()
+	assertServing(t, m, code, true)
+	if n := len(loadRing(t, dir).Keys); n != 1 {
+		t.Errorf("ring has %d entries, want 1", n)
+	}
 }
 
 // -ro suppresses a rekey: rotating writes the key ring, and a read-only mount may not write the
@@ -1135,6 +1153,39 @@ func TestUnmountIsReportedOnlyAfterAMount(t *testing.T) {
 	assertServing(t, m, code, true)
 	if got := hb.events[len(hb.events)-1]; got == model.TKFSEventUnmount {
 		t.Errorf("a suspended mount reported an unmount")
+	}
+}
+
+// A tick running when the mount ends finishes before the unmount report goes out, and no tick follows it.
+func TestUnmountReportWaitsOutARunningTick(t *testing.T) {
+	r, _ := newTestRotator(t, "")
+	hb := &fakeHeartbeater{}
+	m, _ := newTestMonitor(t, r, hb)
+	m.verifyKeyService()
+	hb.entered = make(chan struct{}, 4)
+	hb.block = make(chan struct{})
+
+	ticked := make(chan bool)
+	go func() { ticked <- m.tickUnlessEnded() }()
+	<-hb.entered
+	reported := make(chan struct{})
+	go func() { m.reportUnmount(); close(reported) }()
+	select {
+	case <-hb.entered:
+		t.Fatal("the unmount report went out while a tick was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(hb.block)
+	if !<-ticked {
+		t.Error("the running tick did not run")
+	}
+	<-reported
+	if m.tickUnlessEnded() {
+		t.Error("a tick ran after the unmount report")
+	}
+	want := []model.TKFSHeartbeatEvent{model.TKFSEventMount, model.TKFSEventNone, model.TKFSEventUnmount}
+	if !slices.Equal(hb.events, want) {
+		t.Errorf("events = %v, want %v", hb.events, want)
 	}
 }
 

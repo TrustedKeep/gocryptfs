@@ -197,7 +197,7 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	flagSet.BoolVarP(&args.mockKMS, "mock-kms", "", false, "Use a mock gateway (bbolt-backed) for development, no key service required")
 	flagSet.BoolVarP(&args.isSearch, "search", "", false, "Use TrustedSearch as key provider")
 
-	flagSet.Int64Var(&args.rotateOpThreshold, "rotate-op-threshold", 0, "Encrypt operations under one data key before rotating to a fresh one. ")
+	flagSet.Int64Var(&args.rotateOpThreshold, "rotate-op-threshold", 0, "Encrypt operations under one data key before rotating to a fresh one, at most the default (2^30)")
 
 	// Mount options with opposites
 	flagSet.BoolVar(&args.dev, "dev", false, "Allow device files")
@@ -274,6 +274,10 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	}
 	if args.rotateOpThreshold < 0 {
 		tlog.Fatal.Printf("Rotate op threshold cannot be less than 0: automatic rotation cannot be disabled")
+		os.Exit(exitcodes.Usage)
+	}
+	if args.rotateOpThreshold > defaultRotateOpThreshold {
+		tlog.Fatal.Printf("-rotate-op-threshold cannot be more than %d", defaultRotateOpThreshold)
 		os.Exit(exitcodes.Usage)
 	}
 	// Make sure all badname patterns are valid

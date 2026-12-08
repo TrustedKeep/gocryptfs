@@ -85,7 +85,7 @@ The stack's stunnel ports need no client cert flags; `13271` is gateway1 managem
 curl http://localhost:13271/api/v1/tkfsdatakey/policy
 curl http://localhost:13271/api/v1/tkfsdatakey/instances
 curl -XPOST --data-binary @certs/tkfs_ca.crt http://localhost:13271/api/v1/tkfsdatakey/ca
-curl -XPUT 'http://localhost:13271/api/v1/tkfsdatakey/acl/CN=tkfs_host1,O=TK-DEV'
+curl -XPUT 'http://localhost:13271/api/v1/tkfsdatakey/acl?dn=CN=tkfs_host1,O=TK-DEV'
 ```
 
 ## Rebuild

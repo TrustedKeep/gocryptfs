@@ -35,7 +35,7 @@ Initialize Filesystem
 * 0 = success
 * 6 = CIPHERDIR is invalid: not an empty directory
 * 24 = could not create gocryptfs.conf
-* 37 = `-xchacha` was given to a binary built in FIPS mode
+* 38 = `-xchacha` was given to a binary built in FIPS mode
 * other = please inspect the message
 
 Mount
@@ -58,7 +58,8 @@ Mount
 * 33 = the key service refused this instance or rejected its credentials
 * 35 = a gateway that requires instance binding refused this `-sharedstorage` mount
 * 36 = the first heartbeat, a key-ring unwrap or a first mount's key generation failed other than by a refusal
-* 37 = the filesystem uses XChaCha20-Poly1305, and the binary runs in FIPS mode
+* 37 = another writable mount of the filesystem is using this mount's NodeID
+* 38 = the filesystem uses XChaCha20-Poly1305, and the binary runs in FIPS mode
 * other = please inspect the message
 
 The EXIT CODES section of [MANPAGE.md](MANPAGE.md) lists every exit code a

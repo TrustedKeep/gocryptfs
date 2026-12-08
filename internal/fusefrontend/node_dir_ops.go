@@ -148,8 +148,11 @@ func (n *Node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 		err = syscall.Fchmod(fd, origMode)
 		if err != nil {
 			tlog.Warn.Printf("Mkdir %q: Fchmod %#o -> %#o failed: %v", cName, mode, origMode, err)
+		} else if err = syscall.Fstat(fd, &st); err != nil {
+			// The first stat supplied the inherited SGID bit; this one is the mode now on disk.
+			tlog.Warn.Printf("Mkdir %q: Fstat failed: %v", cName, err)
+			return nil, fs.ToErrno(err)
 		}
-
 	}
 
 	// Create child node & return
