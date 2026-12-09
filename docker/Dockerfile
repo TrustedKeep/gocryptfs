@@ -4,6 +4,10 @@ ARG REPO=824638282610.dkr.ecr.us-east-1.amazonaws.com/
 ARG GO_VERSION=1.27
 FROM ${REPO}trustedkeep/builder:${GO_VERSION} AS builder
 
+# GOTOOLCHAIN=local guards the pin: a downloaded toolchain rejects -tk outright.
+ENV GOFIPS140=v1.26.0-tk
+ENV GOTOOLCHAIN=local
+
 RUN --mount=type=ssh \
     --mount=type=secret,id=GH_TOKEN \
     --mount=type=bind,source=.,target=/src \

@@ -472,7 +472,7 @@ All four repos test with plain `go test`. gocryptfs needs FUSE and a fresh binar
 
 | Repo | Setup | Run | Notes |
 |---|---|---|---|
-| gocryptfs | `go build -o gocryptfs .` | `go test ./...`, or `./test.bash` for build, vet and tests together | Tests under `tests/` run `../../gocryptfs`, so a stale binary gives false results. TKFS integration tests are in `tests/tkfs_kek/` (20, on `-mock-kms`); heartbeat and rotation unit tests are in the root package |
+| gocryptfs | `go build -o gocryptfs .` | `go test ./...`, or `./test.bash` for build, vet and tests together | Tests under `tests/` run `../../gocryptfs`, so a stale binary gives false results. TKFS integration tests are in `tests/tkfs_kek/` (20, on `-mock-kms`); heartbeat and rotation unit tests are in the root package. FIPS check: `GOFIPS140=v1.26.0 ./test.bash`, which builds the binary and the tests in FIPS mode; the docker image builds with `v1.26.0-tk` |
 | tkutils | none | `go test ./model/... ./awsidentity/... ./tcutils/... ./stringutil/...` | FIPS check: `GOFIPS140=v1.0.0 GODEBUG=fips140=only go test ./awsidentity/` |
 | keep | `go generate ./kms-ui-2/package.go` (needs `go-bindata`, Node 24.22.1+ and npm 11+; it bundles `$GOPATH/src/github.com/TrustedKeep/keep/kms-ui-2/dist`, so run it from that checkout); cgo on | `go test ./tcv/ ./tenants/ ./web/` | Only `web/` needs the UI assets |
 | gatehouse | `go generate ./cobblestone/package.go` (needs `go-bindata`, Node 24.22.1+ and npm 11+) | `go test ./management/ ./ctx/ ./oec/ ./config/` | |
