@@ -732,7 +732,7 @@ FIPS MODE
 
 A binary runs in FIPS mode when it is built with `GOFIPS140`, unless run with
 `GODEBUG=fips140=off`, or when it is run with `GODEBUG=fips140=on` or
-`GODEBUG=fips140=only`. `gocryptfs -h` says whether it does.
+`GODEBUG=fips140=only`.
 
 In FIPS mode, file content is encrypted only with AES-GCM, which the FIPS 140-3
 module approves. It does not approve XChaCha20-Poly1305, so `-init -xchacha` is
@@ -741,8 +741,7 @@ refused, and so are a mount and `-fsck` of a filesystem created with it, with
 
 FIPS mode approaches FIPS 140-3 compliance but does not reach it. File names
 (unless created with `-plaintextnames`) and xattr names are encrypted with EME, a
-wide-block mode built on AES that FIPS 140-3 does not approve, and `-init`, a
-mount and `-fsck` in FIPS mode log this when they start.
+wide-block mode built on AES that FIPS 140-3 does not approve.
 
 EXIT CODES
 ==========

@@ -4,7 +4,6 @@
 package main
 
 import (
-	"crypto/fips140"
 	"log"
 	"os"
 	"path/filepath"
@@ -146,10 +145,6 @@ func main() {
 	}
 	// Operation flags
 	nOps := countOpFlags(&args)
-	if fips140.Enabled() && !args.info {
-		tlog.Info.Printf("FIPS mode: file content uses only AES-GCM, but file and xattr names are encrypted " +
-			"with EME, which FIPS 140-3 does not approve, so TKFS is not fully FIPS 140-3 compliant")
-	}
 	if nOps == 0 {
 		// Default operation: mount.
 		if flagSet.NArg() != 2 {
