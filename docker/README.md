@@ -19,7 +19,9 @@ checkout; each is tagged `:local_dev`, which the stack runs:
 `trustedkeep/builder:<go.mod major.minor>` and `trustedkeep/runner:latest`, so it needs the same ECR login
 as gatehouse. Like gatehouse's `build_images.sh`, it reaches the private
 TrustedKeep modules through your SSH agent, or `GH_TOKEN` when that is set. `certs.sh` and `mount.sh` run it
-for you; it uses the build cache, so a rebuild with no change takes seconds.
+for you; it uses the build cache, so a rebuild with no change takes seconds. It builds with
+`GOFIPS140=v1.26.0-tk`, the FIPS 140-3 module keep and gatehouse build with, so the image's gocryptfs runs in
+FIPS mode and refuses `-xchacha` (see FIPS MODE in the manpage).
 
 ## Start
 
