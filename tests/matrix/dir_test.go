@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 
@@ -46,6 +47,40 @@ func TestRmdirPerms(t *testing.T) {
 		err = syscall.Rmdir(path)
 		if err != nil {
 			t.Fatalf("Rmdir %q: %v", dir, err)
+		}
+	}
+}
+
+// A directory created without owner rwx must not report the 0700 it was briefly created with
+// (pjdfstest mkdir/00.t). Under an SGID parent it must also keep the inherited SGID bit.
+func TestMkdirModeWithoutOwnerRwx(t *testing.T) {
+	sgidParent := test_helpers.DefaultPlainDir + "/TestMkdirModeSgid"
+	if err := os.Mkdir(sgidParent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(sgidParent)
+	if err := os.Chmod(sgidParent, 0700|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	for _, parent := range []string{test_helpers.DefaultPlainDir, sgidParent} {
+		for _, perm := range []uint32{0000, 0100, 0400, 0500, 0555} {
+			path := fmt.Sprintf("%s/TestMkdirMode%#o", parent, perm)
+			if err := syscall.Mkdir(path, perm); err != nil {
+				t.Fatal(err)
+			}
+			// Left behind, a 0000 directory's diriv stops a non-root ResetTmpDir.
+			defer syscall.Rmdir(path)
+			want := perm
+			if parent == sgidParent && runtime.GOOS == "linux" {
+				want |= syscall.S_ISGID
+			}
+			var st syscall.Stat_t
+			if err := syscall.Stat(path, &st); err != nil {
+				t.Fatal(err)
+			}
+			if have := uint32(st.Mode) & 07777; have != want {
+				t.Errorf("%s: have %#o, want %#o", path, have, want)
+			}
 		}
 	}
 }
