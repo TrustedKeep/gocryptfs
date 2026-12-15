@@ -10,7 +10,7 @@ CERT="${2:-tkfs_host1}"
 STATE="/tkfs/state/${NAME}"
 CERT_DIR="/tkfs/certs/${CERT}"
 
-[ -f "${CERT_DIR}/tls.crt" ] || { echo >&2 "No cert dir ${CERT}; run certs.sh"; exit 1; }
+[ -f "${CERT_DIR}/client.cert.pem" ] || { echo >&2 "No cert dir ${CERT}; run certs.sh"; exit 1; }
 
 if [ "${KEEP:-0}" != 1 ] && [ -e "${STATE}" ]; then
   echo "Discarding the earlier ${NAME}; mount.sh -k keeps it"

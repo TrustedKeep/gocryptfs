@@ -134,7 +134,7 @@ check_stack() {
 check_certs() {
   local c
   for c in tkfs_host1 tkfs_host2; do
-    [ -r "${TKFS_CERTS}/${c}/tls.crt" ] || die "no ${c} cert in ${TKFS_CERTS}; run ../certs.sh, or set TKFS_CERTS to a kit's certs dir"
+    [ -r "${TKFS_CERTS}/${c}/client.cert.pem" ] || die "no ${c} cert in ${TKFS_CERTS}; run ../certs.sh, or set TKFS_CERTS to a kit's certs dir"
   done
   TKFS_CERTS="$(cd "${TKFS_CERTS}" && pwd -P)"
 }
@@ -157,7 +157,7 @@ setup_policy() {
 # empty heartbeat then gets a 400, and a failed handshake curl's 000.
 gateway_trusts() {
   local d="/tkfs/certs/$(cert_of "$1")"
-  in_c "$1" "[ \"\$(curl -sk -o /dev/null -w '%{http_code}' --cert ${d}/tls.crt --key ${d}/tls.key -X POST https://${GATEWAY}/api/v1/tkfsdatakey/heartbeat)\" != 000 ]"
+  in_c "$1" "[ \"\$(curl -sk -o /dev/null -w '%{http_code}' --cert ${d}/client.cert.pem --key ${d}/client.key.pem -X POST https://${GATEWAY}/api/v1/tkfsdatakey/heartbeat)\" != 000 ]"
 }
 
 # build_gocryptfs builds this checkout for the Docker host's Linux into ${STATE}/bin.

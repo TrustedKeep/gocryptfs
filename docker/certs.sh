@@ -55,19 +55,19 @@ if ! fresh tkfs_ca.crt; then
   echo "New tkfs_ca; upload tkfs_ca.crt again"
 fi
 
-# client <name> <ca cert> <ca key> writes a gocryptfs -gateway-cert-dir. Its ca.crt is the stack CA, which
+# client <name> <ca cert> <ca key> writes a gocryptfs -gateway-cert-dir. Its gateway-ca.cert.pem is the stack CA, which
 # signs the gateway's server cert, so it is refreshed on every run.
 client() {
-  if ! fresh "${1}/tls.crt"; then
+  if ! fresh "${1}/client.cert.pem"; then
     mkdir -p "${1}"
     run "${OPENSSL}" req -subj "/O=TK-DEV/CN=${1}" -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 \
-      -days "${DAYS}" -nodes -x509 -keyout "${1}/tls.key" -out "${1}/tls.crt" -CA "${2}" -CAkey "${3}" \
+      -days "${DAYS}" -nodes -x509 -keyout "${1}/client.key.pem" -out "${1}/client.cert.pem" -CA "${2}" -CAkey "${3}" \
       -addext basicConstraints=critical,CA:FALSE \
       -addext keyUsage=critical,digitalSignature,keyAgreement \
       -addext extendedKeyUsage=clientAuth
-    chmod 0600 "${1}/tls.key"
+    chmod 0600 "${1}/client.key.pem"
   fi
-  cp "${STACK_CERTS}/ca.crt" "${1}/ca.crt"
+  cp "${STACK_CERTS}/ca.crt" "${1}/gateway-ca.cert.pem"
 }
 
 client tkfs_host1 tkfs_ca.crt tkfs_ca.key
@@ -82,7 +82,7 @@ docker run --rm --entrypoint cat tkfs-mount:local_dev /usr/local/share/tkfs/aws_
 
 echo "Stack CA from ${STACK_CERTS}"
 for c in tkfs_host1 tkfs_host2 tkfs_rogue; do
-  printf '%-11s %s\n' "${c}" "$("${OPENSSL}" x509 -in "${c}/tls.crt" -noout -subject -nameopt compat)"
+  printf '%-11s %s\n' "${c}" "$("${OPENSSL}" x509 -in "${c}/client.cert.pem" -noout -subject -nameopt compat)"
 done
 echo "Upload as a TKFS trusted CA:     ${HERE}/certs/tkfs_ca.crt"
 echo "Upload as an identity cert:      ${HERE}/certs/aws_mock_identity.crt"

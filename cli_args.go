@@ -191,7 +191,7 @@ func parseCliOpts(osArgs []string) (args argContainer) {
 	// TK specific options
 	defaultGatewayHost := fmt.Sprintf("%s:%d", network.GetLocalIP(), 7083)
 	flagSet.StringVar(&args.gatewayHost, "gateway-host", defaultGatewayHost, "Host:port of the TrustedGateway")
-	flagSet.StringVar(&args.gatewayCertDir, "gateway-cert-dir", "", "Directory holding the operator-provisioned gateway mTLS material: tls.crt, tls.key, ca.crt")
+	flagSet.StringVar(&args.gatewayCertDir, "gateway-cert-dir", "", "Directory holding the operator-provisioned gateway mTLS material: client.cert.pem, client.key.pem, gateway-ca.cert.pem")
 	flagSet.StringVar(&args.nodeID, "node-id", "", "Unique identifier for the mount")
 	flagSet.BoolVarP(&args.mockAWS, "mock-aws", "", false, "Prove a mock AWS machine instead of reading EC2 IMDS, for development")
 	flagSet.BoolVarP(&args.mockKMS, "mock-kms", "", false, "Use a mock gateway (bbolt-backed) for development, no key service required")

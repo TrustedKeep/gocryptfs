@@ -23,7 +23,7 @@ Common Options (use -hh to show all):
   -h, -help          This short help text
   -init              Initialize encrypted directory
   -gateway-host      Host:port of the TrustedGateway
-  -gateway-cert-dir  Directory with the gateway mTLS material: tls.crt, tls.key, ca.crt
+  -gateway-cert-dir  Directory with client.cert.pem, client.key.pem, gateway-ca.cert.pem
   -node-id           Unique identifier for the mount
   -mock-aws          Prove a mock AWS machine instead of reading EC2 IMDS
   -mock-kms          Use a mock gateway (bbolt-backed) for development and testing

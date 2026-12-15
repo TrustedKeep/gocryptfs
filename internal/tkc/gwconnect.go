@@ -2,7 +2,9 @@ package tkc
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,10 +21,13 @@ import (
 
 // Operator-provisioned mTLS material is loaded from -gateway-cert-dir under these names.
 const (
-	gatewayCertFile = "tls.crt"
-	gatewayKeyFile  = "tls.key"
-	gatewayCAFile   = "ca.crt"
+	gatewayCertFile = "client.cert.pem"
+	gatewayKeyFile  = "client.key.pem"
+	gatewayCAFile   = "gateway-ca.cert.pem"
 )
+
+// gatewayCASource is where an operator gets the CA gatewayCAFile must hold.
+const gatewayCASource = "the TrustedKMS UI (Configuration > Certificates > Intermediate Certificate Authority > Download CA)"
 
 // Gateway data-key routes (the gateway serves them under its /api/v1 version prefix). See
 // gateway.go for the contract these implement.
@@ -111,24 +116,25 @@ func (g *gwConnector) load() error {
 	caPath := filepath.Join(g.certDir, gatewayCAFile)
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
-		return fmt.Errorf("reading gateway client cert: %w", err)
+		return fmt.Errorf("reading the client certificate: %w; it is this host's PEM certificate, issued by a CA trusted on the gateway UI's TKFS page", err)
 	}
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
-		return fmt.Errorf("reading gateway client key: %w", err)
+		return fmt.Errorf("reading the client key: %w; it is the PEM private key of %s", err, gatewayCertFile)
 	}
 	caPEM, err := os.ReadFile(caPath)
 	if err != nil {
-		return fmt.Errorf("reading gateway CA: %w", err)
+		return fmt.Errorf("reading the gateway CA: %w; save it from %s", err, gatewayCASource)
 	}
 	// Fail closed: an empty CA makes NewTLSConfigWithCert set InsecureSkipVerify, which
 	// would leave the gateway's server cert unverified.
 	if len(bytes.TrimSpace(caPEM)) == 0 {
-		return fmt.Errorf("gateway CA %s is empty", caPath)
+		return fmt.Errorf("the gateway CA %s is empty; save it from %s", caPath, gatewayCASource)
 	}
 	tlsConfig, err := tlsutils.NewTLSConfigWithCert(keyPEM, certPEM, caPEM)
 	if err != nil {
-		return fmt.Errorf("building gateway TLS config: %w", err)
+		return fmt.Errorf("building the gateway TLS config from %s: %w; %s and %s must be a matching PEM certificate and key, and %s a PEM certificate",
+			g.certDir, err, gatewayCertFile, gatewayKeyFile, gatewayCAFile)
 	}
 	if tlsConfig.InsecureSkipVerify {
 		return fmt.Errorf("TLS config from %s does not verify the gateway", g.certDir)
@@ -275,6 +281,16 @@ func (g *gwConnector) Close() error {
 // post sends body as JSON to a gateway route and decodes the JSON response. A non-2xx
 // status is an error, and a 403, or the 409 a gateway requiring binding gives a
 // -sharedstorage mount, wraps ErrDenied.
+// caHint adds the remedy when the gateway's certificate does not chain to the CA file.
+func (g *gwConnector) caHint(err error) error {
+	var unknown x509.UnknownAuthorityError
+	if errors.As(err, &unknown) {
+		return fmt.Errorf("%w; %s must hold the CA that signed the gateway's certificate: save it from %s",
+			err, filepath.Join(g.certDir, gatewayCAFile), gatewayCASource)
+	}
+	return err
+}
+
 func (g *gwConnector) post(path string, body, out any) error {
 	if g.client == nil {
 		return fmt.Errorf("gateway client not initialized")
@@ -290,7 +306,7 @@ func (g *gwConnector) post(path string, body, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("gateway %s: %w", path, transportErr(err))
+		return fmt.Errorf("gateway %s: %w", path, g.caHint(transportErr(err)))
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGatewayResponseBytes))

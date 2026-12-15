@@ -2,6 +2,8 @@ package tkc
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -342,8 +344,41 @@ func TestGatewayConnectorLoadRejectsEmptyCA(t *testing.T) {
 	}
 	if err := (&gwConnector{certDir: dir}).load(); err == nil {
 		t.Fatal("an empty CA must fail closed")
-	} else if !strings.Contains(err.Error(), "empty") {
-		t.Errorf("error should name the empty CA, got: %v", err)
+	} else if !strings.Contains(err.Error(), "empty") || !strings.Contains(err.Error(), gatewayCASource) {
+		t.Errorf("error should name the empty CA and where to get it, got: %v", err)
+	}
+}
+
+// A missing CA file says where the gateway CA comes from, since the operator's own client CA is the usual wrong guess.
+func TestGatewayConnectorLoadMissingCANamesItsSource(t *testing.T) {
+	certPEM, keyPEM := testClientCert(t, "tkfs-test")
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{gatewayCertFile: certPEM, gatewayKeyFile: keyPEM} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := (&gwConnector{certDir: dir}).load()
+	if err == nil || !strings.Contains(err.Error(), gatewayCAFile) || !strings.Contains(err.Error(), gatewayCASource) {
+		t.Fatalf("err = %v, want it to name %s and %s", err, gatewayCAFile, gatewayCASource)
+	}
+}
+
+// A gateway certificate that does not chain to the CA file is the gateway failing this host's check, not a
+// rejection of this host's credentials, and the error names the file and where the right CA comes from.
+func TestGatewayConnectorNamesTheCAFileOnAnUnknownAuthority(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	g := newTestGWConnector(ts, "node-1")
+	g.certDir = "/certs"
+	g.client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
+	g.identity.adopt("instance-1")
+	_, err := g.GenerateTKFSDataKey()
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("/certs", gatewayCAFile)) || !strings.Contains(err.Error(), gatewayCASource) {
+		t.Fatalf("err = %v, want it to name %s and %s", err, filepath.Join("/certs", gatewayCAFile), gatewayCASource)
+	}
+	if CredentialsRejected(err) {
+		t.Error("an unverified gateway certificate is not a credential rejection")
 	}
 }
 

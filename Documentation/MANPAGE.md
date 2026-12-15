@@ -278,8 +278,11 @@ same name. By default, CIPHERDIR is used.
 Enable fuse library debug output.
 
 #### -gateway-cert-dir string
-Directory holding the mTLS material for the gateway: `tls.crt`, `tls.key` and
-`ca.crt`. Required to mount or check a filesystem that uses a gateway.
+Directory holding the mTLS material for the gateway: `client.cert.pem` and
+`client.key.pem`, this host's client certificate and key, and `gateway-ca.cert.pem`,
+the CA that signed the gateway's certificate (TrustedKMS UI: Configuration >
+Certificates > Intermediate Certificate Authority > Download CA). Required to mount or
+check a filesystem that uses a gateway.
 
 #### -health-check-port int
 Serve an HTTP liveness endpoint on this port (default 8000); any request gets
