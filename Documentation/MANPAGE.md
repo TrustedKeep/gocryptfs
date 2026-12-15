@@ -285,7 +285,7 @@ Certificates > Intermediate Certificate Authority > Download CA). Required to mo
 check a filesystem that uses a gateway.
 
 #### -health-check-port int
-Serve an HTTP liveness endpoint on this port (default 8000); any request gets
+Serve an HTTP liveness endpoint on this port (default 8002); any request gets
 200 OK once the filesystem is mounted and ready. **The mount fails if the port
 cannot be bound**, because a mount nobody can probe is invisible to whatever is
 supervising it, and the usual cause is another mount on the same host holding it.
@@ -771,7 +771,8 @@ other: please check the error message
 
 Once mounted, none of these end the mount; it is suspended instead. A systemd
 unit should set `RestartPreventExitStatus=33 35 38`, so a mount refused at start is
-not restarted into the same answer.
+not restarted into the same answer, and `SuccessExitStatus=15`, the exit code of a
+mount SIGTERM unmounted. The `trustedkeep-tkfsv2` package's `tkfsv2.service` sets both.
 
 See also: https://github.com/rfjakob/gocryptfs/blob/master/internal/exitcodes/exitcodes.go
 

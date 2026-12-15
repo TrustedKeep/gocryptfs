@@ -31,3 +31,6 @@ gocryptfs.test-bin
 
 # Ignore macos specific files
 .DS_Store
+
+# OS packages from build/make_os_packages.sh
+/output

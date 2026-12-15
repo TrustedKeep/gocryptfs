@@ -55,3 +55,51 @@ ci:
 	GOPROXY=off ./build.bash -mod=vendor
 	# Delete "vendor" dir
 	rm -R vendor
+
+# TKFS packaging, TARGETARCH and DEBUG_BUILD pass through to the scripts.
+# PUSH=true makes the package targets also upload to S3.
+# build is upstream's: its lowercase .phony doesn't count, and the build/ directory would satisfy it.
+.PHONY: build help clean image amd_image arm_image amd_os_packages arm_os_packages all_os_packages
+
+PUSH ?= false
+ifneq ($(strip $(PUSH)),true)
+ifneq ($(strip $(PUSH)),false)
+$(error PUSH is "$(PUSH)": set it to true or false)
+endif
+endif
+PUSH_FLAG := $(if $(filter true,$(PUSH)),-push)
+
+help:  ## Show this help
+	@grep -E '^([a-zA-Z_-]+):.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-20s %s\n", $$1, $$2}'
+
+clean:  ## Remove the packages in output/
+	@rm -rf output/
+
+image:  ## Build container image
+	@./docker/build_images.sh
+
+amd_image:  ## Build container image for amd_os_packages
+	@TARGETARCH=amd64 ./docker/build_images.sh
+
+arm_image:  ## Build container image for arm_os_packages
+	@TARGETARCH=arm64 ./docker/build_images.sh
+
+amd_os_packages:  ## Build OS packages: rpm + deb
+	@TARGETARCH=amd64 ./build/make_os_packages.sh $(PUSH_FLAG)
+
+arm_os_packages:  ## Build OS packages: rpm + deb
+	@TARGETARCH=arm64 ./build/make_os_packages.sh $(PUSH_FLAG)
+
+# Both architectures are packaged before either is uploaded.
+all_os_packages:  ## Build both images, then both architectures' OS packages
+ifneq ($(PUSH_FLAG),)
+	@[ "$(DEBUG_BUILD)" = false ] || { echo >&2 "PUSH=true needs DEBUG_BUILD=false: a debug build is never uploaded"; exit 1; }
+endif
+	@$(MAKE) --no-print-directory amd_image
+	@$(MAKE) --no-print-directory arm_image
+	@$(MAKE) --no-print-directory amd_os_packages PUSH=false
+	@$(MAKE) --no-print-directory arm_os_packages PUSH=false
+ifneq ($(PUSH_FLAG),)
+	@TARGETARCH=amd64 ./build/make_os_packages.sh -upload-only
+	@TARGETARCH=arm64 ./build/make_os_packages.sh -upload-only
+endif

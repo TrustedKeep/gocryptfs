@@ -256,7 +256,8 @@ func doMount(args *argContainer) {
 }
 
 // defaultHealthCheckPort is where the liveness endpoint lands when -health-check-port is not given.
-const defaultHealthCheckPort = 8000
+// It avoids v1's 8000 and TrustedSearch's 8000 and 8001, so v2 can run beside either.
+const defaultHealthCheckPort = 8002
 
 // resolveHealthCheckPort maps a -health-check-port value onto the port to bind.
 //

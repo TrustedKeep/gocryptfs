@@ -18,7 +18,7 @@ if [ "${KEEP:-0}" != 1 ] && [ -e "${STATE}" ]; then
 fi
 mkdir -p "${STATE}/cipher" "${STATE}/mnt"
 if [ ! -f "${STATE}/cipher/gocryptfs.conf" ]; then
-  gocryptfs -init -gateway-host "${GATEWAY}" -node-id "${NAME}" -mock-aws "${STATE}/cipher"
+  tkfsv2 -init -gateway-host "${GATEWAY}" -node-id "${NAME}" -mock-aws "${STATE}/cipher"
 fi
 echo "Mounting ${STATE}/mnt as ${CERT}"
-exec gocryptfs -fg -gateway-cert-dir "${CERT_DIR}" "${STATE}/cipher" "${STATE}/mnt"
+exec tkfsv2 -fg -gateway-cert-dir "${CERT_DIR}" "${STATE}/cipher" "${STATE}/mnt"
