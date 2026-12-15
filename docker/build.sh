@@ -18,6 +18,9 @@ else
 fi
 
 GO_VERSION="$(grep -Eo -m1 '^go +[0-9]+[.][0-9]+' ../go.mod | awk '{print $2}')"
-export GO_VERSION
+# The image's SBOM names the product version and the commit it was built from.
+TK_VERSION="$(jq -re '.tkfs.version' ../version.json)"
+GIT_VERSION="$(git rev-parse HEAD)"
+export GO_VERSION TK_VERSION GIT_VERSION
 # The build context is the repo root, outside this directory, so bake has to be allowed to read it.
 docker buildx bake -f docker-compose.yml --load --allow="fs.read=$(realpath ..)" "${AUTH[@]}" mount

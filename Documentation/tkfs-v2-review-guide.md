@@ -264,7 +264,7 @@ A running mount is never unmounted by the key service (`keygate.go`): an unmount
 | 37 | Another writable mount of the filesystem, on this host or another sharing its storage, is using this mount's NodeID |
 | 38 | The binary runs in FIPS mode, and `-init -xchacha` or the filesystem asked for XChaCha20-Poly1305 |
 
-systemd units should set `RestartPreventExitStatus=33 35 38`, so a mount that failed to start on an outage (36) restarts and a refusal does not.
+systemd units should set `RestartPreventExitStatus=33 35 38`, so a mount that failed to start on an outage (36) restarts and a refusal does not, and `SuccessExitStatus=15`, since a mount SIGTERM unmounted exits 15. The rpm's `tkfsv2.service` (`build/`) sets both.
 
 Rotation is forward-only. A data block keeps its key until a write touches it, a directory keeps its name key, and an inode keeps the xattr-name key of its first xattr, so the root directory's names never rotate. Rotation also does not contain a KEK compromise, since one KEK wraps every entry; the answer to that is a new instance.
 
