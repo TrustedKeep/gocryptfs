@@ -55,7 +55,7 @@ contents:
     dst: /usr/lib/systemd/system/tkfsv2.service
     file_info:
       mode: 0644
-# Running as root, tkfsv2 mounts without fusermount; the package is for mounts by other users.
+# Running as root, tkfsv2 mounts without fusermount, but unmounts with it when the mount is busy.
 # EL7's base repos have only fuse, and Debian's fuse3 replaces fuse.
 overrides:
   rpm:

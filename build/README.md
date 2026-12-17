@@ -74,7 +74,7 @@ systemctl enable --now tkfsv2
 
 The paths, the certificate directory and the options are in `/usr/local/tkfsv2/conf/tkfsv2.conf`.
 
-The unit waits for the mount to be ready, restarts it after a failure, and leaves it stopped after a refusal at start
+The unit waits up to 5 minutes for the mount to be ready, restarts it after a failure, and leaves it stopped after a refusal at start
 (exit codes 33, 35 and 38). An upgrade does not restart a running mount.
 
 A second mount needs its own settings, with their own cipherdir, mountpoint and `-health-check-port` in `TKFS_OPTS`,

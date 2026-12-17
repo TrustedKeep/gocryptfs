@@ -44,8 +44,14 @@ arm64) RPM_ARCH=aarch64 ;;
 *) fail "unsupported TARGETARCH: ${TARGETARCH} (amd64 or arm64)" ;;
 esac
 
-# Find the container we'll be pulling executables from.
-img="$(./docker/build_images.sh --print base 2>/dev/null | jq -r '.target.base.tags[0]')"
+# Find the container we'll be pulling executables from. build_images.sh's stderr is shown only if it fails.
+print_err="$(mktemp)"
+if ! img="$(./docker/build_images.sh --print base 2>"${print_err}" | jq -r '.target.base.tags[0]')"; then
+  cat "${print_err}" >&2
+  rm -f "${print_err}"
+  fail "could not look up which image to package"
+fi
+rm -f "${print_err}"
 
 # Use the container's labels.
 # We'll always try to pull from ECR, but won't fail if it's not there.
