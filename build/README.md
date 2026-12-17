@@ -15,9 +15,8 @@ make all_os_packages              # both architectures
 `DEBUG_BUILD=false make ...` builds an optimized, stripped release. The image targets run `docker/build_images.sh`
 and the package targets run `build/make_os_packages.sh`.
 
-The script first pulls the ref's image from ECR, which replaces a local build of the same tag when ECR has one; it
-falls back to the local image. The packages land in `output/`, where each run replaces only its own
-architecture's:
+The script packages only an image built from the checked-out commit: the local one if it was, otherwise ECR's, and it
+stops if neither was. The packages land in `output/`, where each run replaces only its own architecture's:
 
 ```
 output/
