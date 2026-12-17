@@ -548,8 +548,11 @@ With *-sharedstorage*, several mounts can use one cipherdir at the same time: on
 > - Every mount of the cipherdir must use *-sharedstorage*
 > - Each mount needs its own node ID: give every mount after the first its own *-node-id*
 > - Mounts on one host each need their own health check port
-> - The cipherdir's filesystem must support hard links
+> - The cipherdir's filesystem must support hard links, and must refuse to create a link under a name another host has already created
+> - To use extended attributes, the filesystem must also support byte-range locks across hosts and show every host the same inode numbers
 > - TrustedGateway must not require instance binding
+
+TKFS checks for hard links when it mounts, but cannot check the rest. AWS EFS meets the link requirement and has no extended attributes.
 
 Do not run *-init* on the other hosts. On each, install TKFS and the host's certificates, create the mountpoint, set *CIPHERDIR* to the shared cipherdir, and give the mount its own node ID. For example, on a second host:
 
@@ -560,6 +563,12 @@ TKFS_OPTS="-gateway-cert-dir /usr/local/tkfsv2/certs -sharedstorage -node-id hos
 Rotation and rekeying are shared: when one mount moves to a new key, the others adopt it within about 10 seconds. *-sharedstorage* turns off some caching, so file access is slower.
 
 **TKFS does not coordinate writes to the same file from different mounts. Do not write to one file from more than one mount at a time.**
+
+> *Notes*
+>
+> - *-fsck* notices a mount only on its own host. Stop the filesystem's mounts on every host before running it.
+> - On NFS, a host can still find a file under a name another host renamed or deleted for up to a minute, until its NFS client's cache expires. Directory listings are current.
+> - If a host crashes or loses its network, its node ID stays in use for about 90 seconds, until the NFS server's lease on it expires. A mount that uses that node ID on another host fails with exit code 37 until then, and the service retries it.
 
 Without *-sharedstorage*, a second mount of a cipherdir on the same host is refused (exit code 32), and a mount whose key ring gains a key from another host is suspended until it is remounted.
 
@@ -663,7 +672,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 | Start fails with "x509: certificate is not valid for ... but wanted to match ..." | The gateway host is not named in TrustedGateway's certificate | Add the name to the gateway's *AltNames* |
 | Start fails with "connection refused" on port 7083 | No trusted CA has been added yet, or a firewall blocks the port | Add a trusted CA; open port 7083 |
 | Start fails with "The key service refused this instance" (exit code 33) | The DN is not allowed, the instance is blocked, or it failed the binding check | Check **Access Control** and the **Instances** tab, then start the service |
-| Start fails with exit code 37 | Two mounts use one node ID | Give the second mount its own *-node-id* |
+| Start fails with exit code 37 | Two mounts use one node ID, or the host that last used it crashed less than about 90 seconds ago | Give the second mount its own *-node-id* |
 | "WARN: MEMLOCK is not unlimited" | The memory lock limit is too low outside the service | Run TKFS through the tkfsv2 service, or raise the memlock limit |
 | An instance shows as Active after its host was lost | The host could not report the unmount | Use **Forget** on the instance |
 

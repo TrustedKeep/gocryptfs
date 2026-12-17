@@ -44,8 +44,9 @@ action is to mount a filesystem (see SYNOPSIS).
 #### -fsck
 Check CIPHERDIR for consistency. If corruption is found, the
 exit code is 26. Like a mount, it unwraps every key-ring entry, and an entry
-that fails ends it with a mount's exit code. It refuses a mounted filesystem
-with exit code 32.
+that fails ends it with a mount's exit code. It refuses a filesystem mounted on
+the same host with exit code 32, but cannot see a mount on another host sharing
+the storage.
 
 #### -h, -help
 Print a short help text that shows the more-often used options.
@@ -336,7 +337,9 @@ by default), and a mount uses that unless "-node-id" overrides it.
 Give every mount of a cipherdir running at the same time its own NodeID, or the
 key service sees them as one instance. A writable mount using a live writable
 mount's NodeID is refused (**exit code 37**), with or without "-sharedstorage";
-a read-only mount is not checked.
+a read-only mount is not checked. On NFS the NFS server holds that lock, and
+after the host holding it crashes or loses the network it keeps refusing the
+NodeID until that host's lease expires (90 seconds by default).
 
 #### -nodev
 See `-dev, -nodev`.
@@ -427,8 +430,8 @@ Enable work-arounds so gocryptfs works better when the backing
 storage directory is concurrently accessed by multiple gocryptfs
 instances.
 
-It makes changes to the backing storage show up immediately, and lets several
-mounts share it (see below). In detail:
+It makes changes to the backing storage show up as soon as the storage shows
+them, and lets several mounts share it (see below). In detail:
 
 1. Disable stat() caching so changes to the backing storage show up
    immediately.
@@ -447,7 +450,10 @@ and report any problems you may hit.
 
 With it, several gocryptfs processes may mount one cipherdir at once, on one
 host or on several hosts sharing the storage. Each picks up keys the others
-rotate to, within 10 seconds or as soon as it meets one. Until a mount can
+rotate to, within 10 seconds or as soon as it meets one. On NFS, the client's
+own caches still apply: a name another host renamed or removed can still be
+stat'ed for up to a minute, though directory listings are current (see nfs(5),
+acdirmax and lookupcache). Until a mount can
 unwrap the newest one it writes under the previous key, which every mount holds,
 and a rekey or op-counter rotation it is due fails as any failed rotation does.
 Concurrent writes to *different* files are safe; concurrent writes to the *same*
