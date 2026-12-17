@@ -13,7 +13,11 @@ VERSION="$(jq -r .tkfs.version ../../version.json)"
 DATE_STRING=$(date "+%B %d, %Y")
 LABEL="v$VERSION"
 S3_BUCKET="trustedkeep-distribution"
-S3_PREFIX="tkfsv2/${LABEL}/docs"
+# Only a clean checkout of this version's tag publishes as the release, as for the packages.
+S3_PREFIX="rc/tkfsv2/${LABEL}/docs"
+if [[ "$(git describe --tags --exact-match 2>/dev/null)" == *"-tk${VERSION}" && -z "$(git status --porcelain)" ]]; then
+    S3_PREFIX="tkfsv2/${LABEL}/docs"
+fi
 
 
 #markdown to pdf
