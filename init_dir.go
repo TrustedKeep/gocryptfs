@@ -3,8 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/rfjakob/gocryptfs/v2/internal/configfile"
@@ -75,20 +73,5 @@ func initDir(args *argContainer) {
 		tlog.Fatal.Println(err)
 		os.Exit(exitcodes.WriteConf)
 	}
-	mountArgs := ""
-	fsName := "gocryptfs"
-	tlog.Info.Printf(tlog.ColorGreen+"The %s filesystem has been created successfully."+tlog.ColorReset,
-		fsName)
-	wd, _ := os.Getwd()
-	friendlyPath, _ := filepath.Rel(wd, args.cipherdir)
-	if strings.HasPrefix(friendlyPath, "../") {
-		// A relative path that starts with "../" is pretty unfriendly, just
-		// keep the absolute path.
-		friendlyPath = args.cipherdir
-	}
-	if strings.Contains(friendlyPath, " ") {
-		friendlyPath = "\"" + friendlyPath + "\""
-	}
-	tlog.Info.Printf(tlog.ColorGrey+"You can now mount it using: %s%s %s MOUNTPOINT"+tlog.ColorReset,
-		tlog.ProgramName, mountArgs, friendlyPath)
+	tlog.Info.Println(tlog.ColorGreen + "The TKFS filesystem has been created successfully." + tlog.ColorReset)
 }
