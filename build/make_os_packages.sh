@@ -142,6 +142,15 @@ trap 'docker rm -v "${sbom_id}" >/dev/null 2>&1' EXIT
 docker cp "${sbom_id}:/usr/local/tkfsv2/sbom/." ./output/sbom/
 chown -R "${ownership}" ./output/sbom
 
+# nfpm assembles the shipped packages, so its version is pinned and its .deb must match goreleaser's
+# published checksum (https://github.com/goreleaser/nfpm/releases/download/v<version>/checksums.txt).
+NFPM_VERSION=2.49.2
+case "${TARGETARCH}" in
+amd64) NFPM_SHA256=e0bdebb4da741c4aa36a807543769fef350f0c9c444e4838b57477162af75456 ;;
+arm64) NFPM_SHA256=d6ea210a9bb2807674e260229d20d8132ea43b355b97705517b1732334bcbdba ;;
+esac
+NFPM_DEB="nfpm_${NFPM_VERSION}_${TARGETARCH}.deb"
+
 docker run --rm --platform "${PLATFORM}" \
   -v ./build:/build:ro \
   -v ./output:/output \
@@ -149,7 +158,9 @@ docker run --rm --platform "${PLATFORM}" \
   --entrypoint bash \
   "${img}" -ec "
     echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' >/etc/apt/sources.list.d/goreleaser.list
-    apt-get update -y && apt-get install nfpm -y
+    apt-get update -y
+    (cd /tmp && apt-get download nfpm=${NFPM_VERSION} &&
+      echo '${NFPM_SHA256}  ${NFPM_DEB}' | sha256sum -c - && dpkg -i ${NFPM_DEB})
     # Mark all files with a mod time of BUILD_DATE - https://reproducible-builds.org/docs/source-date-epoch/
     export SOURCE_DATE_EPOCH=\$(date -d ${BUILD_DATE} +%s)
     for t in deb rpm; do
