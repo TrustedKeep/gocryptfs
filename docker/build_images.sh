@@ -31,6 +31,9 @@ if git describe --tags --exact-match &>/dev/null; then
   if [[ "${GIT_TAG}" != *"-tk${TK_VERSION}" ]]; then
     fail "git tag (${GIT_TAG}) doesn't name the committed TKFS version (${TK_VERSION}): tag it v<gocryptfs version>-tk${TK_VERSION}"
   fi
+  if [[ -n "$(git status --porcelain)" ]]; then
+    fail "the working tree differs from ${GIT_TAG}: commit, stash or remove the changes before building a release"
+  fi
   PRODUCT_VERSION="v${TK_VERSION}"
 else
   PRODUCT_VERSION="$(git rev-parse --abbrev-ref HEAD | sed -E 's#[^0-9A-Za-z_.-]+#_#g' | cut -c1-128)"
