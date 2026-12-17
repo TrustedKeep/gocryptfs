@@ -53,10 +53,18 @@ if ! img="$(./docker/build_images.sh --print base 2>"${print_err}" | jq -r '.tar
 fi
 rm -f "${print_err}"
 
+# Package only an image built from HEAD: the local one if it was, else ECR's if that one was.
+image_revision() {
+  docker image inspect --format='{{index .Config.Labels "org.opencontainers.image.revision"}}' "${img}" 2>/dev/null || true
+}
+HEAD_REVISION="$(git rev-parse HEAD)"
+if [[ "$(image_revision)" != "${HEAD_REVISION}" ]]; then
+  docker pull --platform "${PLATFORM}" "${img}" || true
+  [[ "$(image_revision)" = "${HEAD_REVISION}" ]] ||
+    fail "${img} was not built from the checked-out commit (${HEAD_REVISION:0:12}): run 'make ${TARGETARCH%64}_image' first"
+fi
+
 # Use the container's labels.
-# We'll always try to pull from ECR, but won't fail if it's not there.
-# Instead, we'll fall back to using a local image.
-docker pull --platform "${PLATFORM}" "${img}" || true
 VERSION="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" | jq -re '.["com.trustedkeep.version"] // error("missing required label: com.trustedkeep.version")')"
 BUILD_DATE="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" | jq -re '.["org.opencontainers.image.created"] // error("missing required label: org.opencontainers.image.created")')"
 GIT_VERSION="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" | jq -re '.["org.opencontainers.image.revision"] // error("missing required label: org.opencontainers.image.revision")')"
