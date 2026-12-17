@@ -59,13 +59,14 @@ Put three files in `/usr/local/tkfsv2/certs`:
 
 - `client.cert.pem` and `client.key.pem`, the host's client certificate and key, from a CA uploaded under
   **Trusted CAs** on the gateway's TKFS page, with the certificate's DN allowed under **Access Control**;
-- `gateway-ca.cert.pem`, the CA that signed the gateway's own certificate: **Download CA** under
-  **Intermediate Certificate Authority** on the TrustedKMS UI's **Configuration > Certificates** tab.
+- `gateway-ca.cert.pem`, the CA that signed the gateway's own certificate: **Show gateway CA** on the
+  TrustedGateway admin UI's **Dashboard**, then **Download gateway-ca.cert.pem**.
 
 Then:
 
 ```bash
 mkdir -p /usr/local/tkfsv2/data /mnt/tkfsv2
+chmod 700 /usr/local/tkfsv2/data    # keeps other users out of the cipherdir
 chattr +i /mnt/tkfsv2    # the bare mountpoint refuses writes, so nothing lands there unencrypted while the mount is down
 /usr/local/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway>:7083 /usr/local/tkfsv2/data
 systemctl enable --now tkfsv2
