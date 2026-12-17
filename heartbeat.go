@@ -66,7 +66,8 @@ func autoRotateThreshold(args *argContainer) uint64 {
 
 // keyServiceMonitor is the mount's periodic key-service work: the heartbeat that keeps its
 // authorization current, reports its key-ring index and collects any rekey asked of it, the op-counter
-// flush that drives auto-rotation, and the key-ring refresh. One goroutine runs them all.
+// flush that drives auto-rotation, and the key-ring refresh. One goroutine runs them all, and waits on
+// the key ring at most ringWait at a time (onRing), so a hung cipherdir cannot hold back the heartbeat.
 type keyServiceMonitor struct {
 	// hb is nil when the connector has no heartbeat route, as under -mock-kms.
 	hb      tkc.Heartbeater
@@ -81,9 +82,9 @@ type keyServiceMonitor struct {
 	exit func(code int)
 
 	// failures counts heartbeats that failed in a row. rotateFailures counts ticks in a row in which
-	// a demanded rotation (rekey or op counter) failed: one per tick however many failed in it, and
-	// back to zero after a tick in which none did. rotationFailedThisTick tracks the current tick.
-	// A refusal sets its count to the limit at once.
+	// a demanded rotation (rekey or op counter) failed or key-ring work stalled: one per tick however
+	// many failed in it, and back to zero after a tick in which none did. rotationFailedThisTick tracks
+	// the current tick. A refusal sets its count to the limit at once.
 	failures               int
 	rotateFailures         int
 	rotationFailedThisTick bool
@@ -103,6 +104,60 @@ type keyServiceMonitor struct {
 	// tickMu serializes a tick with ending the ticks; ended stops them for good.
 	tickMu sync.Mutex
 	ended  bool
+
+	// stalled delivers the result of the key-ring call that outlived ringWait; nil while none is out.
+	stalled chan ringResult
+}
+
+// ringResult is what a key-ring call returned, and how long it took.
+type ringResult struct {
+	err  error
+	took time.Duration
+}
+
+// ringWait bounds how long the monitor waits on one key-ring call. A variable so tests do not wait.
+var ringWait = 20 * time.Second
+
+// errRingStalled is a key-ring call that outlived ringWait, or that was not started because one had.
+var errRingStalled = errors.New("a key-ring call has not returned")
+
+// onRing runs f, which reads or writes the key ring, and waits for it at most ringWait. One that runs
+// longer is left running, no other starts until it returns, and a failure it then returns that must
+// suspend the mount still does.
+func (m *keyServiceMonitor) onRing(f func() error) error {
+	if m.stalled != nil {
+		select {
+		case res := <-m.stalled:
+			m.stalled = nil
+			what := fmt.Sprintf("Key ring: the call returned after %v", res.took.Round(time.Second))
+			switch {
+			case suspendsAtOnce(res.err):
+				m.rotationFailed(what, res.err)
+			case res.err != nil:
+				tlog.Info.Printf("%s: %v", what, res.err)
+			default:
+				tlog.Info.Printf("%s", what)
+			}
+		default:
+			return errRingStalled
+		}
+	}
+	done := make(chan ringResult, 1)
+	start := time.Now()
+	go func() {
+		err := f()
+		done <- ringResult{err, time.Since(start)}
+	}()
+	timer := time.NewTimer(ringWait)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		return res.err
+	case <-timer.C:
+		tlog.Info.Printf("Key ring: a call has not returned in %v; the cipherdir's storage or the key service is not answering", ringWait)
+		m.stalled = done
+		return errRingStalled
+	}
 }
 
 // unmountReportBudget bounds how long ending a mount waits to report it.
@@ -241,10 +296,12 @@ func (m *keyServiceMonitor) run() {
 // operations at once; only the end of a tick resumes them.
 func (m *keyServiceMonitor) refreshRing() {
 	faulted := m.ringFault != nil
-	err := m.rotator.refresh()
+	err := m.onRing(m.rotator.refresh)
 	switch {
 	case errors.Is(err, errRingChanged):
 		m.ringFault = err
+	case errors.Is(err, errRingStalled):
+		// Logged when the call stalled; the tick strikes it.
 	case err != nil:
 		tlog.Info.Printf("Refreshing the key ring: %v", err)
 	default:
@@ -286,7 +343,10 @@ func (m *keyServiceMonitor) tick() {
 	if m.hb != nil {
 		heard = m.beat()
 	}
-	if err := m.flushOpCounts(); err != nil {
+	switch err := m.onRing(m.flushOpCounts); {
+	case errors.Is(err, errRingStalled):
+		m.rotationFailed("Key-ring work", err)
+	case err != nil:
 		m.rotationFailed("Op counter", err)
 	}
 	if heard && !m.rotationFailedThisTick {
@@ -356,7 +416,11 @@ func (m *keyServiceMonitor) rekey(reported uint16) error {
 		return nil
 	}
 	for range rekeyRounds {
-		idx, err := m.rotator.rotate(rotateTrigger{pastIdx: reported})
+		var idx uint16
+		err := m.onRing(func() (err error) {
+			idx, err = m.rotator.rotate(rotateTrigger{pastIdx: reported})
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -377,20 +441,26 @@ func (m *keyServiceMonitor) rekey(reported uint16) error {
 	return nil
 }
 
-// rotationFailed counts a rotation a rekey or the op counter demanded that did not happen, one strike
-// per tick. The next tick retries it, since a rekey directive stays pending and the op counter stays
-// due, and nothing is written before generate succeeds. A refusal, errRotationFatal or errRingChanged reaches
-// heartbeatFailureLimit at once: a filesystem told its key should change must not write under the old one.
+// rotationFailed counts a rotation a rekey or the op counter demanded that did not happen, or key-ring
+// work that stalled, one strike per tick. The next tick retries it, since a rekey directive stays
+// pending and the op counter stays due, and nothing is written before generate succeeds. A refusal,
+// errRotationFatal or errRingChanged reaches heartbeatFailureLimit at once: a filesystem told its key
+// should change must not write under the old one.
 func (m *keyServiceMonitor) rotationFailed(what string, err error) {
 	if !m.rotationFailedThisTick {
 		m.rotateFailures++
 		m.rotationFailedThisTick = true
 	}
-	if refused(err) || errors.Is(err, errRotationFatal) || errors.Is(err, errRingChanged) {
+	if suspendsAtOnce(err) {
 		m.rotateFailures = max(m.rotateFailures, heartbeatFailureLimit)
 	}
 	tlog.Info.Printf("%s (%d in a row): %v", what, m.rotateFailures, err)
 	m.suspendIfDue()
+}
+
+// suspendsAtOnce reports whether a failed rotation suspends without waiting out the strikes.
+func suspendsAtOnce(err error) bool {
+	return refused(err) || errors.Is(err, errRotationFatal) || errors.Is(err, errRingChanged)
 }
 
 // countHeartbeat advances the heartbeat failure count; a refusal reaches heartbeatFailureLimit at once.
