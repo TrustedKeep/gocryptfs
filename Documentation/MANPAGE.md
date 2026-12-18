@@ -287,7 +287,8 @@ check a filesystem that uses a gateway.
 
 #### -health-check-port int
 Serve an HTTP liveness endpoint on this port (default 8002); any request gets
-200 OK once the filesystem is mounted and ready. **The mount fails if the port
+200 OK once the filesystem is mounted and ready, and 503 Service Unavailable
+while it is suspended (see KEY-SERVICE HEARTBEAT). **The mount fails if the port
 cannot be bound**, because a mount nobody can probe is invisible to whatever is
 supervising it, and the usual cause is another mount on the same host holding it.
 
@@ -672,7 +673,7 @@ mountpoint is an ordinary directory, and anything a writer put there would land
 on the local disk unencrypted. Suspended, the mount stays up and keeps its
 heartbeat, but every operation on it fails with EACCES ("Permission denied"),
 `stat` and `statfs` of the mountpoint included, so clients can tell something is
-wrong. So do the `-ctlsock` `EncryptPath` and `DecryptPath` commands; only
+wrong, and the `-health-check-port` endpoint answers 503. So do the `-ctlsock` `EncryptPath` and `DecryptPath` commands; only
 closing and syncing files already open, and saving what a program already wrote
 into a memory-mapped file, still work. It resumes at the end of the
 first interval whose heartbeat is answered, unless a demanded rotation was

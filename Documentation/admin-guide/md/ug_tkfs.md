@@ -427,9 +427,7 @@ Some other failures also need an administrator, such as a TKFS v1 cipherdir (exi
 
 ### Health Check
 
-While a filesystem is mounted, TKFS answers HTTP requests on its health check port, 8002 by default, with 200 OK and an empty body, for any path. The port accepts connections before the mount is ready but answers only once it is, so probe it with HTTP rather than a TCP connect.
-
-**The health check does not show suspension**: a suspended filesystem still answers 200. To detect suspension, watch the journal for the suspension message, or check that the mountpoint can be listed.
+While a filesystem is mounted, TKFS answers HTTP requests on its health check port, 8002 by default, with an empty body, for any path: 200 OK, or 503 Service Unavailable while the filesystem is suspended. The port accepts connections before the mount is ready but answers only once it is, so probe it with HTTP rather than a TCP connect.
 
 To use another port, add *-health-check-port=&lt;port&gt;* to *TKFS_OPTS*. To turn the health check off, add *-health-check-port=-1*.
 
@@ -475,7 +473,7 @@ Frequent rekeying lengthens the time a mount takes to start.
 
 ### Suspension
 
-A suspended filesystem stays mounted, but almost every file operation on it fails with "Permission denied", including listing the mountpoint. Files that are already open can still be closed. TKFS logs:
+A suspended filesystem stays mounted, but almost every file operation on it fails with "Permission denied", including listing the mountpoint. Files that are already open can still be closed. The health check answers 503 Service Unavailable. TKFS logs:
 
 ```
 File operations on <mountpoint> now fail (permission denied) until the key service vouches for this mount again.
