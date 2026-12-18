@@ -35,7 +35,7 @@ A release tag is the gocryptfs version the release is based on, then `-tk` and t
 `DEBUG_BUILD=false PUSH=true make ...` (the script's `-push`) uploads the packages to
 `s3://trustedkeep-distribution/tkfsv2/v<version>/bin/` and the SBOM to `.../sbom/`, or under `rc/tkfsv2/` for a
 release candidate. `make all_os_packages` packages both architectures before it uploads either, with the script's
-`-upload-only`, which uploads what an earlier run packaged from the same image. An upload refuses a debug build.
+`-upload-only`, which uploads what an earlier run packaged from the same image. An upload refuses a debug build, and an image built from uncommitted or untracked changes.
 
 ## What it installs
 

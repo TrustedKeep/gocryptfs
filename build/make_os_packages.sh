@@ -72,8 +72,12 @@ GIT_VERSION="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" 
 RELEASE="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" | jq -r '.["com.trustedkeep.release"] // "1"')"
 # Missing debug label => treat as debug
 DEBUG="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" | jq -r '.["com.trustedkeep.debug"] // "true"')"
-if [[ "${PUSH}" = true || "${UPLOAD_ONLY}" = true ]] && [[ "${DEBUG}" != false ]]; then
-  fail "refusing to upload ${img}: it is a debug build (rebuild it with DEBUG_BUILD=false)"
+# Missing dirty label => treat as dirty
+DIRTY="$(docker image inspect --format='{{json .Config.Labels}}' "${img}" | jq -r '.["com.trustedkeep.dirty"] // "true"')"
+if [[ "${PUSH}" = true || "${UPLOAD_ONLY}" = true ]]; then
+  [[ "${DEBUG}" = false ]] || fail "refusing to upload ${img}: it is a debug build (rebuild it with DEBUG_BUILD=false)"
+  [[ "${DIRTY}" = false ]] ||
+    fail "refusing to upload ${img}: it was built from uncommitted or untracked changes (commit or remove them, then rebuild)"
 fi
 # For non tagged commits, clearly mark the OS package as a release candidate
 IS_RC=false

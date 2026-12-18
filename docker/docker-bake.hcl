@@ -15,6 +15,7 @@ variable TK_RELEASE {}      // Commits since the nearest tag; nonzero marks OS p
 variable GO_VERSION {}      // go.mod's "go" directive
 variable GIT_VERSION {}     // The git sha of HEAD
 variable GIT_DESCRIBE {}    // git describe, which -version prints
+variable GIT_DIRTY {}       // "true" if the working tree had uncommitted or untracked changes
 variable PRODUCT_VERSION {} // On a tag, "v" + TK_VERSION; otherwise the current git ref
 variable TARGETARCH {}      // amd64 or arm64
 variable PLATFORM {
@@ -41,6 +42,7 @@ target "base" {
     "com.trustedkeep.version"              = "${TK_VERSION}"
     "com.trustedkeep.release"              = "${TK_RELEASE}"
     "com.trustedkeep.debug"                = "${DEBUG_BUILD}"
+    "com.trustedkeep.dirty"                = "${GIT_DIRTY}"
     "com.trustedkeep.go.version"           = "${GO_VERSION}"
     "org.opencontainers.image.created"     = "${timestamp()}"
     "org.opencontainers.image.licenses"    = "Commercial"
