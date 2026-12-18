@@ -121,14 +121,14 @@ Each TKFS host needs a client certificate and private key from your own PKI. TKF
 > - Issued by a CA that you will add to TrustedGateway as a TKFS trusted CA, or by a CA that chains to one
 > - Not a CA certificate
 > - Not expired
-> - Have an ML-DSA, ECDSA (P-384 or P-521) or RSA (3072 bits or larger) key
 > - Have a private key that is not protected by a passphrase. An ML-DSA private key must hold only its seed: convert one that OpenSSL made with `openssl pkey -in <key file> -provparam ml-dsa.output_formats=seed-only -out client.key.pem`
 > - Have TLS Web Client Authentication Extended Key Usage, or no Extended Key Usage at all
 > - No commas or semicolons inside the subject's attribute values
-> - Every CA certificate in its chain must meet the same key and Extended Key Usage requirements
+> - Every CA certificate in its chain must meet the same Extended Key Usage requirement
 
-TKFS does not require the following, but they are recommended:
+TKFS recommends the following:
 
+- Use an ML-DSA, ECDSA (P-384 or P-521) or RSA (3072 bits or larger) key for host certificates and the CAs that issue them.
 - Give each host its own certificate, so that it can be refused on its own.
 - Add to TrustedGateway only the CA that issues your TKFS host certificates, not its chain or a root that also issues certificates for other uses. Every CA certificate added to TrustedGateway is trusted.
 
