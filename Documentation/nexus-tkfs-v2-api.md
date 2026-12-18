@@ -1,6 +1,6 @@
 # Nexus TKFS data-key API, v1
 
-What a TKFS v2 `-search` mount expects from Nexus when TrustedSearch's ramdisk selects it. The client is gocryptfs `internal/tkc/search_connect.go`. The wire types are tkutils/v2 `model` at dc83a59, used unchanged.
+What a TKFS v2 `-search` mount expects from Nexus when TrustedSearch's ramdisk selects it. The client is gocryptfs `internal/tkc/search_connect.go`. The wire types are tkutils/v2 `model` at v2.18.0, used unchanged.
 
 ## Selecting Nexus
 
