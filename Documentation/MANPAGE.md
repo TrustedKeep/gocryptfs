@@ -626,7 +626,11 @@ service's creation time for that key, carries back
 any rekey an operator has asked for, is how the key service tells it that its
 authorization is gone, and is what paces the `-rotate-op-threshold` counter
 flush. The interval is not configurable: it sets the window a revoked instance
-can keep serving for, and that is not a knob.
+can keep serving for, and that is not a knob. The heartbeat does not wait on the
+storage under CIPHERDIR: key-ring work that has not finished within 20 seconds
+is left running, the heartbeat goes out, and each interval in which that work is
+still running counts as a failed rotation; before mounting, a rekey left that way
+ends the mount (**exit code 34**).
 
 **Rekeying is pulled, not pushed.** An operator asks the gateway, and the
 instance collects the request on its next heartbeat and rotates. The request is
@@ -677,8 +681,8 @@ wrong, and the `-health-check-port` endpoint answers 503. So do the `-ctlsock` `
 closing and syncing files already open, and saving what a program already wrote
 into a memory-mapped file, still work. It resumes at the end of the
 first interval whose heartbeat is answered, unless a demanded rotation was
-refused in it or has failed three intervals in a row, and reports a mount to the
-key service as it does. So unblocking an instance, re-allowing its DN or ending
+refused in it or has failed three intervals in a row, stalled key-ring work
+included, and reports a mount to the key service as it does. So unblocking an instance, re-allowing its DN or ending
 an outage brings it back within one interval, with no remount. A mount
 suspended because another host changed its key ring (see `-sharedstorage`)
 resumes only when remounted. Suspending also
