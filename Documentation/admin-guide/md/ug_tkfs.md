@@ -49,7 +49,7 @@ Each TKFS host authenticates to TrustedGateway with its own client certificate. 
 
 ### Cipherdir
 
-The directory that holds a filesystem's encrypted files, its configuration file gocryptfs.conf and its key ring. The default is /usr/local/tkfsv2/data.
+The directory that holds a filesystem's encrypted files, its configuration file gocryptfs.conf and its key ring. The default is /var/lib/tkfsv2/data.
 
 ### Mountpoint
 
@@ -279,16 +279,17 @@ The package installs:
 
 | Path | Description |
 |------------------------------|---------------------------|
-| /usr/local/tkfsv2/bin/tkfsv2 | The TKFS program |
-| /usr/local/tkfsv2/conf/tkfsv2.conf | Settings for the mount, kept on upgrade |
-| /usr/local/tkfsv2/certs/ | The host's certificates (mode 0700) |
+| /opt/tkfsv2/bin/tkfsv2 | The TKFS program |
+| /etc/tkfsv2/tkfsv2.conf | Settings for the mount, kept on upgrade |
+| /etc/tkfsv2/certs/ | The host's certificates (mode 0700) |
+| /var/lib/tkfsv2/ | The directory for the default cipherdir |
 | /usr/lib/systemd/system/tkfsv2.service | The mount's systemd service |
-| /usr/local/tkfsv2/sbom/ | The software bill of materials |
-| /usr/local/tkfsv2/doc/LICENSES | Open source licenses |
+| /opt/tkfsv2/sbom/ | The software bill of materials |
+| /opt/tkfsv2/doc/LICENSES | Open source licenses |
 
 ### Installing the Certificates
 
-Copy three files into /usr/local/tkfsv2/certs, with exactly these names:
+Copy three files into /etc/tkfsv2/certs, with exactly these names:
 
 | File | Contents |
 |---------------|------------------------------------------|
@@ -324,14 +325,14 @@ rpm -e trustedkeep-tkfsv2
 
 On Debian, remove it with `apt remove trustedkeep-tkfsv2`.
 
-Removing the package leaves the cipherdir and the mountpoint, and the certificates and any extra settings files in /usr/local/tkfsv2. **Deleting a cipherdir destroys its data.** If the mountpoint was made immutable, clear the attribute with `chattr -i <mountpoint>` before removing it. On TrustedGateway, block or forget the host's instances.
+Removing the package leaves the cipherdir and the mountpoint, and the certificates and any extra settings files in /etc/tkfsv2. **Deleting a cipherdir destroys its data.** If the mountpoint was made immutable, clear the attribute with `chattr -i <mountpoint>` before removing it. On TrustedGateway, block or forget the host's instances.
 
 ## Creating a Filesystem
 
 > *Prerequisites*
 >
 > - The TKFS package must already be installed
-> - The host's certificates must be in /usr/local/tkfsv2/certs
+> - The host's certificates must be in /etc/tkfsv2/certs
 > - The CA that issued the host's certificate must be a trusted CA, and the host's DN allowed, on TrustedGateway's TKFS page
 
 First, create the cipherdir and the mountpoint:
@@ -340,7 +341,7 @@ First, create the cipherdir and the mountpoint:
 mkdir -p <cipherdir> <mountpoint>
 ```
 
-For example, `mkdir -p /usr/local/tkfsv2/data /mnt/tkfsv2` creates the paths tkfsv2.conf uses by default.
+For example, `mkdir -p /var/lib/tkfsv2/data /mnt/tkfsv2` creates the paths tkfsv2.conf uses by default.
 
 TKFS does not require the following, but they are recommended:
 
@@ -352,21 +353,21 @@ The cipherdir must be empty. If applications will set extended attributes on the
 Next, create the filesystem, naming the TrustedGateway host and data-key port:
 
 ```
-/usr/local/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway host>:<data-key port> <cipherdir>
+/opt/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway host>:<data-key port> <cipherdir>
 ```
 
 For example, `-gateway-host gateway.example.com:7083`.
 
 TKFS writes gocryptfs.conf into the cipherdir, recording the gateway host and a node ID. TKFS does not connect to the gateway host until the first mount, so a wrong host is not reported here. Mounts always connect to the recorded gateway host and ignore *-gateway-host*. To change it, edit *GatewayHost* in gocryptfs.conf.
 
-The service reads the cipherdir, the mountpoint and the mount options from /usr/local/tkfsv2/conf/tkfsv2.conf. Edit it if you used other paths:
+The service reads the cipherdir, the mountpoint and the mount options from /etc/tkfsv2/tkfsv2.conf. Edit it if you used other paths:
 
 ```
 ================ tkfsv2.conf ================
 
-CIPHERDIR=/usr/local/tkfsv2/data
+CIPHERDIR=/var/lib/tkfsv2/data
 MOUNTPOINT=/mnt/tkfsv2
-TKFS_OPTS="-gateway-cert-dir /usr/local/tkfsv2/certs"
+TKFS_OPTS="-gateway-cert-dir /etc/tkfsv2/certs"
 
 =============================================
 ```
@@ -389,7 +390,7 @@ A successful start logs:
 ```
 Process locked to memory
 Connecting to TrustedGateway: <gateway host>:<data-key port>
-Loaded gateway mTLS certificate from /usr/local/tkfsv2/certs
+Loaded gateway mTLS certificate from /etc/tkfsv2/certs
 Serving health checks on [::]:8002
 Filesystem mounted and ready.
 Notifying systemd that TKFS is ready.
@@ -440,17 +441,17 @@ By default, only root can use the mountpoint. To let other users in, add *-allow
 A second filesystem needs its own settings file, cipherdir, mountpoint, health check port and service. Copy the settings file under a name of your choice:
 
 ```
-cp /usr/local/tkfsv2/conf/tkfsv2.conf /usr/local/tkfsv2/conf/<name>.conf
+cp /etc/tkfsv2/tkfsv2.conf /etc/tkfsv2/<name>.conf
 ```
 
-In the copy, set *CIPHERDIR* and *MOUNTPOINT* to the new cipherdir and mountpoint, and add *-health-check-port=&lt;port&gt;* with an unused port to *TKFS_OPTS*. For example, for the name second: /usr/local/tkfsv2/data2, /mnt/tkfsv2-second and port 8003. Then create the filesystem and its service:
+In the copy, set *CIPHERDIR* and *MOUNTPOINT* to the new cipherdir and mountpoint, and add *-health-check-port=&lt;port&gt;* with an unused port to *TKFS_OPTS*. For example, for the name second: /var/lib/tkfsv2/data2, /mnt/tkfsv2-second and port 8003. Then create the filesystem and its service:
 
 ```
 mkdir -p <cipherdir> <mountpoint>
 chmod 700 <cipherdir>
 chattr +i <mountpoint>
-/usr/local/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway host>:<data-key port> <cipherdir>
-sed 's|conf/tkfsv2.conf|conf/<name>.conf|' /usr/lib/systemd/system/tkfsv2.service > /etc/systemd/system/tkfsv2-<name>.service
+/opt/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway host>:<data-key port> <cipherdir>
+sed 's|/etc/tkfsv2/tkfsv2.conf|/etc/tkfsv2/<name>.conf|' /usr/lib/systemd/system/tkfsv2.service > /etc/systemd/system/tkfsv2-<name>.service
 systemctl daemon-reload
 systemctl enable --now tkfsv2-<name>
 ```
@@ -555,7 +556,7 @@ TKFS checks for hard links when it mounts, but cannot check the rest. AWS EFS me
 Do not run *-init* on the other hosts. On each, install TKFS and the host's certificates, create the mountpoint, set *CIPHERDIR* to the shared cipherdir, and give the mount its own node ID. For example, on a second host:
 
 ```
-TKFS_OPTS="-gateway-cert-dir /usr/local/tkfsv2/certs -sharedstorage -node-id host-b"
+TKFS_OPTS="-gateway-cert-dir /etc/tkfsv2/certs -sharedstorage -node-id host-b"
 ```
 
 Rotation and rekeying are shared: when one mount moves to a new key, the others adopt it within about 10 seconds. *-sharedstorage* turns off some caching, so file access is slower.
@@ -597,7 +598,7 @@ systemctl start tkfsv2
 
 A restored filesystem keeps its KEK, so blocks by KEK ID and its binding still apply. On another host it appears as a new instance: **Forget** the old one before starting the service, which also removes the binding. To use a different gateway host, edit *GatewayHost* in gocryptfs.conf.
 
-To check the restored copy, run `/usr/local/tkfsv2/bin/tkfsv2 -fsck -gateway-cert-dir /usr/local/tkfsv2/certs <cipherdir>` before starting the service. It decrypts every file and reports "fsck summary: no problems found" or the number of corrupt files.
+To check the restored copy, run `/opt/tkfsv2/bin/tkfsv2 -fsck -gateway-cert-dir /etc/tkfsv2/certs <cipherdir>` before starting the service. It decrypts every file and reports "fsck summary: no problems found" or the number of corrupt files.
 
 > **Note.** Behind a TrustedGateway that requires binding, *-fsck* binds an unbound filesystem to the machine that runs it, and is refused with exit code 33 on any other machine. Run it on the host that will mount the filesystem.
 

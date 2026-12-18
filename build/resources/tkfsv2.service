@@ -7,8 +7,8 @@ After=network-online.target remote-fs.target
 Type=notify
 # Before reporting ready, tkfsv2 unwraps every key-ring entry through the gateway, four at a time.
 TimeoutStartSec=5min
-EnvironmentFile=/usr/local/tkfsv2/conf/tkfsv2.conf
-ExecStart=/usr/local/tkfsv2/bin/tkfsv2 -fg $TKFS_OPTS ${CIPHERDIR} ${MOUNTPOINT}
+EnvironmentFile=/etc/tkfsv2/tkfsv2.conf
+ExecStart=/opt/tkfsv2/bin/tkfsv2 -fg $TKFS_OPTS ${CIPHERDIR} ${MOUNTPOINT}
 # tkfsv2 exits 15 once SIGTERM has unmounted it.
 SuccessExitStatus=15
 # Clears the dead mount a crash leaves behind, which would fail the restart. Only a dead FUSE mount
