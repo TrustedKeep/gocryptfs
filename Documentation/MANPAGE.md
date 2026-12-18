@@ -737,6 +737,10 @@ A binary runs in FIPS mode when it is built with `GOFIPS140`, unless run with
 `GODEBUG=fips140=off`, or when it is run with `GODEBUG=fips140=on` or
 `GODEBUG=fips140=only`.
 
+A mount cannot run under `fips140=only`: every key service call fails, because
+the data key's transit wrap uses AES-GCM with a caller-supplied nonce, which
+that setting refuses.
+
 In FIPS mode, file content is encrypted only with AES-GCM, which the FIPS 140-3
 module approves. It does not approve XChaCha20-Poly1305, so `-init -xchacha` is
 refused, and so are a mount and `-fsck` of a filesystem created with it, with
