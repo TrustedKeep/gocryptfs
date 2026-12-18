@@ -407,7 +407,10 @@ func (r *keyRotator) flushOpCounts(threshold uint64) (rotateDue bool, head uint1
 			}
 		}
 	}
-	ring.RemoveStaleStaging(time.Hour)
+	if !mine.IsZero() {
+		// The shard just written carries the storage's time, which a skewed host clock would not.
+		ring.RemoveStaleStaging(mine.Add(-time.Hour))
+	}
 	return rotateDue || sum >= threshold, head, nil
 }
 

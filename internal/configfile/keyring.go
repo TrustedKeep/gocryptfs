@@ -457,15 +457,14 @@ func (kr *KeyRing) RemoveOpShard(s OpShard) error {
 	return nil
 }
 
-// RemoveStaleStaging deletes staging files older than age, which a killed mount left behind. Removing
-// a live one fails its owner's publish, so age is the ctime: a Linux NFS server shows other hosts an
-// exclusive create's verifier as its mtime until the creator sets it.
-func (kr *KeyRing) RemoveStaleStaging(age time.Duration) {
+// RemoveStaleStaging deletes staging files whose ctime is before cutoff, which a killed mount left behind.
+// Removing a live one fails its owner's publish, so cutoff must come from the storage's clock, and age is the
+// ctime because a Linux NFS server shows other hosts an exclusive create's verifier as its mtime.
+func (kr *KeyRing) RemoveStaleStaging(cutoff time.Time) {
 	names, err := readDirNames(kr.dir)
 	if err != nil {
 		return
 	}
-	cutoff := time.Now().Add(-age)
 	for _, name := range names {
 		if !strings.HasPrefix(name, keyRingTmpPrefix) {
 			continue
