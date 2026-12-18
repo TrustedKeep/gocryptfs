@@ -44,8 +44,9 @@ action is to mount a filesystem (see SYNOPSIS).
 #### -fsck
 Check CIPHERDIR for consistency. If corruption is found, the
 exit code is 26. Like a mount, it unwraps every key-ring entry, and an entry
-that fails ends it with a mount's exit code. It refuses a mounted filesystem
-with exit code 32.
+that fails ends it with a mount's exit code. It refuses a filesystem mounted on
+the same host with exit code 32, but cannot see a mount on another host sharing
+the storage.
 
 #### -h, -help
 Print a short help text that shows the more-often used options.
@@ -285,8 +286,9 @@ Certificates > Intermediate Certificate Authority > Download CA). Required to mo
 check a filesystem that uses a gateway.
 
 #### -health-check-port int
-Serve an HTTP liveness endpoint on this port (default 8000); any request gets
-200 OK once the filesystem is mounted and ready. **The mount fails if the port
+Serve an HTTP liveness endpoint on this port (default 8002); any request gets
+200 OK once the filesystem is mounted and ready, and 503 Service Unavailable
+while it is suspended (see KEY-SERVICE HEARTBEAT). **The mount fails if the port
 cannot be bound**, because a mount nobody can probe is invisible to whatever is
 supervising it, and the usual cause is another mount on the same host holding it.
 
@@ -336,7 +338,9 @@ by default), and a mount uses that unless "-node-id" overrides it.
 Give every mount of a cipherdir running at the same time its own NodeID, or the
 key service sees them as one instance. A writable mount using a live writable
 mount's NodeID is refused (**exit code 37**), with or without "-sharedstorage";
-a read-only mount is not checked.
+a read-only mount is not checked. On NFS the NFS server holds that lock, and
+after the host holding it crashes or loses the network it keeps refusing the
+NodeID until that host's lease expires (90 seconds by default).
 
 #### -nodev
 See `-dev, -nodev`.
@@ -427,8 +431,8 @@ Enable work-arounds so gocryptfs works better when the backing
 storage directory is concurrently accessed by multiple gocryptfs
 instances.
 
-It makes changes to the backing storage show up immediately, and lets several
-mounts share it (see below). In detail:
+It makes changes to the backing storage show up as soon as the storage shows
+them, and lets several mounts share it (see below). In detail:
 
 1. Disable stat() caching so changes to the backing storage show up
    immediately.
@@ -447,7 +451,10 @@ and report any problems you may hit.
 
 With it, several gocryptfs processes may mount one cipherdir at once, on one
 host or on several hosts sharing the storage. Each picks up keys the others
-rotate to, within 10 seconds or as soon as it meets one. Until a mount can
+rotate to, within 10 seconds or as soon as it meets one. On NFS, the client's
+own caches still apply: a name another host renamed or removed can still be
+stat'ed for up to a minute, though directory listings are current (see nfs(5),
+acdirmax and lookupcache). Until a mount can
 unwrap the newest one it writes under the previous key, which every mount holds,
 and a rekey or op-counter rotation it is due fails as any failed rotation does.
 Concurrent writes to *different* files are safe; concurrent writes to the *same*
@@ -619,7 +626,11 @@ service's creation time for that key, carries back
 any rekey an operator has asked for, is how the key service tells it that its
 authorization is gone, and is what paces the `-rotate-op-threshold` counter
 flush. The interval is not configurable: it sets the window a revoked instance
-can keep serving for, and that is not a knob.
+can keep serving for, and that is not a knob. The heartbeat does not wait on the
+storage under CIPHERDIR: key-ring work that has not finished within 20 seconds
+is left running, the heartbeat goes out, and each interval in which that work is
+still running counts as a failed rotation; before mounting, a rekey left that way
+ends the mount (**exit code 34**).
 
 **Rekeying is pulled, not pushed.** An operator asks the gateway, and the
 instance collects the request on its next heartbeat and rotates. The request is
@@ -666,12 +677,12 @@ mountpoint is an ordinary directory, and anything a writer put there would land
 on the local disk unencrypted. Suspended, the mount stays up and keeps its
 heartbeat, but every operation on it fails with EACCES ("Permission denied"),
 `stat` and `statfs` of the mountpoint included, so clients can tell something is
-wrong. So do the `-ctlsock` `EncryptPath` and `DecryptPath` commands; only
+wrong, and the `-health-check-port` endpoint answers 503. So do the `-ctlsock` `EncryptPath` and `DecryptPath` commands; only
 closing and syncing files already open, and saving what a program already wrote
 into a memory-mapped file, still work. It resumes at the end of the
 first interval whose heartbeat is answered, unless a demanded rotation was
-refused in it or has failed three intervals in a row, and reports a mount to the
-key service as it does. So unblocking an instance, re-allowing its DN or ending
+refused in it or has failed three intervals in a row, stalled key-ring work
+included, and reports a mount to the key service as it does. So unblocking an instance, re-allowing its DN or ending
 an outage brings it back within one interval, with no remount. A mount
 suspended because another host changed its key ring (see `-sharedstorage`)
 resumes only when remounted. Suspending also
@@ -771,7 +782,8 @@ other: please check the error message
 
 Once mounted, none of these end the mount; it is suspended instead. A systemd
 unit should set `RestartPreventExitStatus=33 35 38`, so a mount refused at start is
-not restarted into the same answer.
+not restarted into the same answer, and `SuccessExitStatus=15`, the exit code of a
+mount SIGTERM unmounted. The `trustedkeep-tkfsv2` package's `tkfsv2.service` sets both.
 
 See also: https://github.com/rfjakob/gocryptfs/blob/master/internal/exitcodes/exitcodes.go
 

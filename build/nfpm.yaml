@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/static/schema.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+
+name: trustedkeep-tkfsv2
+arch: "${TARGETARCH}"
+platform: linux
+version: "${VERSION}"
+release: "${RELEASE}"
+section: default
+priority: extra
+replaces: []
+provides: []
+recommends: []
+suggests: []
+conflicts: []
+maintainer: "TrustedKeep <keep.support@twosixtech.com>"
+description: "TKFS v2 encrypted filesystem for TrustedKeep (https://twosixtech.com/products/trustedkeep/)"
+vendor: "Two Six Technologies"
+homepage: "https://twosixtech.com/"
+license: "Commercial"
+contents:
+  # Laid out per the Filesystem Hierarchy Standard (FHS). Owned, so removing the package removes them once empty.
+  - dst: /opt/tkfsv2
+    type: dir
+  - dst: /opt/tkfsv2/bin
+    type: dir
+  - dst: /opt/tkfsv2/doc
+    type: dir
+  - dst: /etc/tkfsv2
+    type: dir
+  # The host's gateway certificates: client.cert.pem, client.key.pem and gateway-ca.cert.pem.
+  - dst: /etc/tkfsv2/certs
+    type: dir
+    file_info:
+      mode: 0700
+  # Holds the default cipherdir.
+  - dst: /var/lib/tkfsv2
+    type: dir
+  - src: /build/resources/tkfsv2.conf
+    dst: /etc/tkfsv2/tkfsv2.conf
+    type: config|noreplace
+    file_info:
+      mode: 0640
+  - src: /opt/tkfsv2/bin/tkfsv2
+    dst: /opt/tkfsv2/bin/tkfsv2
+    file_info:
+      mode: 0755
+
+  # The product's bill of materials, covering the binary above.
+  - src: /opt/tkfsv2/sbom
+    dst: /opt/tkfsv2/sbom
+    type: tree
+  - src: /build/resources/LICENSES
+    dst: /opt/tkfsv2/doc/LICENSES
+    file_info:
+      mode: 0644
+  - src: /build/resources/tkfsv2.service
+    dst: /usr/lib/systemd/system/tkfsv2.service
+    file_info:
+      mode: 0644
+# Running as root, tkfsv2 mounts without fusermount, but unmounts with it when the mount is busy.
+# EL7's base repos have only fuse, and Debian's fuse3 replaces fuse.
+overrides:
+  rpm:
+    depends:
+      - fuse
+  deb:
+    depends:
+      - fuse3
+scripts:
+  postinstall: /build/resources/postinstall.sh
+  postremove: /build/resources/postremove.sh
+rpm:
+  summary: TrustedKeep TKFS v2
+  compression: gzip
+deb:
+  compression: gzip

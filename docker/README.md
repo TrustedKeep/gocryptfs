@@ -6,7 +6,7 @@ Mounts TKFS filesystems in containers on the gatehouse docker stack's network. T
 
 ## Requirements
 
-You need Docker with buildx, FUSE on the host (`/dev/fuse`), OpenSSL 3 or later and the stack running the
+You need Docker with buildx, FUSE on the host (`/dev/fuse`), OpenSSL 3 or later, `jq` and the stack running the
 TKFS servers. macOS's default `openssl` is LibreSSL, which `certs.sh` refuses: it uses Homebrew's `openssl@3`
 when installed (`brew install openssl@3`), or the binary `OPENSSL` names. Build both stack images from the gatehouse and keep branches with the same TKFS changes as this
 checkout; each is tagged `:local_dev`, which the stack runs:
@@ -22,6 +22,9 @@ TrustedKeep modules through your SSH agent, or `GH_TOKEN` when that is set. `cer
 for you; it uses the build cache, so a rebuild with no change takes seconds. It builds with
 `GOFIPS140=v1.26.0-tk`, the FIPS 140-3 module keep and gatehouse build with, so the image's gocryptfs runs in
 FIPS mode and refuses `-xchacha` (see FIPS MODE in the manpage).
+
+This directory's own `build_images.sh` has nothing to do with the mounts here. It builds the release image,
+`trustedkeep/tkfs`, which the rpm and deb packages are made from; see [build/README.md](../build/README.md).
 
 ## Start
 

@@ -1,0 +1,25 @@
+[Unit]
+Description=TKFS v2 mount
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+Type=notify
+# Before reporting ready, tkfsv2 unwraps every key-ring entry through the gateway, four at a time.
+TimeoutStartSec=5min
+EnvironmentFile=/etc/tkfsv2/tkfsv2.conf
+ExecStart=/opt/tkfsv2/bin/tkfsv2 -fg $TKFS_OPTS ${CIPHERDIR} ${MOUNTPOINT}
+# tkfsv2 exits 15 once SIGTERM has unmounted it.
+SuccessExitStatus=15
+# Clears the dead mount a crash leaves behind, which would fail the restart. Only a dead FUSE mount
+# answers ENOTCONN; a live one, even suspended, is left alone.
+ExecStopPost=-/bin/sh -c 'LC_ALL=C stat -L "$$MOUNTPOINT" 2>&1 >/dev/null | grep -q "Transport endpoint is not connected" && exec umount -l "$$MOUNTPOINT"'
+LimitNOFILE=32768
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=30
+# A refusal at start (exit 33, 35 or 38) gives the same answer on every retry.
+RestartPreventExitStatus=33 35 38
+
+[Install]
+WantedBy=multi-user.target
