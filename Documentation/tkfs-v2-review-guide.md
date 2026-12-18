@@ -492,14 +492,14 @@ The phase design docs were removed from `feature/tkfs-v2` on 2026-10-06; these l
 - [file-format.md](file-format.md): on-disk format v3
 - [Shared storage explainer](https://claude.ai/artifact/R565Bc81rv3nSuKTYiD6wg): Phase 3.5 diagrams
 
-Release PRs, open since 2026-10-08, each from `feature/tkfs-v2`, merged in this order; keep, gatehouse and gocryptfs re-pin tkutils once #88 merges:
+Release PRs, opened 2026-10-08, each from `feature/tkfs-v2`, merged in this order. tkutils #88 merged as v2.18.0, which keep, gatehouse and gocryptfs pin:
 
 | Repo | Release PR | Base |
 |---|---|---|
 | tkutils | [#88](https://github.com/TrustedKeep/tkutils/pull/88) | `master` |
 | keep | [#314](https://github.com/TrustedKeep/keep/pull/314) | `release/v2.16.0` |
 | gatehouse | [#407](https://github.com/TrustedKeep/gatehouse/pull/407) | `release/v2.16.0` |
-| gocryptfs | [#21](https://github.com/TrustedKeep/gocryptfs/pull/21) | `tkfs` |
+| gocryptfs | [#21](https://github.com/TrustedKeep/gocryptfs/pull/21) | `tkfs-v2` |
 
 | Repo | Merged PRs into `feature/tkfs-v2` |
 |---|---|
