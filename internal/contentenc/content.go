@@ -195,12 +195,6 @@ func (be *ContentEnc) SetKeyLearner(learn func(keyIdx uint16) bool) {
 	be.learn = learn
 }
 
-// EnsureKey reports whether content under keyIdx can be read, learning the key if need be.
-func (be *ContentEnc) EnsureKey(keyIdx uint16) error {
-	_, err := be.aeadFor(be.keys.Load(), keyIdx)
-	return err
-}
-
 // aeadFor is ks.aead, except that an index past ks is learned first.
 func (be *ContentEnc) aeadFor(ks *keySet, keyIdx uint16) (cipher.AEAD, error) {
 	if int(keyIdx) >= len(ks.aeads) && be.learn != nil && be.learn(keyIdx) {

@@ -79,9 +79,6 @@ func XattrLockPath(cipherdir string) string {
 // CreateKeyRingDir creates the ring's directories if they do not exist yet, durably.
 func CreateKeyRingDir(cipherdir string) error {
 	dir := KeyRingDir(cipherdir)
-	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-		return err
-	}
 	for _, d := range []string{dir, filepath.Join(dir, keyRingOpsDir), filepath.Join(dir, keyRingNodesDir)} {
 		if err := os.Mkdir(d, 0700); err != nil && !os.IsExist(err) {
 			return err

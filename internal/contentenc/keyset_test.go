@@ -428,27 +428,6 @@ func TestDecryptLearnsSiblingKey(t *testing.T) {
 	}
 }
 
-// EnsureKey learns the key if it can, and otherwise reports ErrKeyMissing.
-func TestEnsureKey(t *testing.T) {
-	be := newTestContentEnc(newTestAEAD(1))
-	if err := be.InstallKey(1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := be.EnsureKey(0); err != nil {
-		t.Errorf("EnsureKey(0): %v", err)
-	}
-	for _, idx := range []uint16{1, 2} {
-		if err := be.EnsureKey(idx); !errors.Is(err, ErrKeyMissing) {
-			t.Errorf("EnsureKey(%d) without a learner: got %v, want ErrKeyMissing", idx, err)
-		}
-	}
-
-	be.SetKeyLearner(func(keyIdx uint16) bool { return keyIdx == 2 && be.InstallKey(2, newTestAEAD(3)) == nil })
-	if err := be.EnsureKey(2); err != nil {
-		t.Fatalf("EnsureKey(2) with a learner: %v", err)
-	}
-}
-
 // The rotator still reads the counter at the final flush, after the keys are gone.
 func TestWipeKeepsCounter(t *testing.T) {
 	be := newTestContentEnc(newTestAEAD(1), newTestAEAD(2))
