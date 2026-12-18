@@ -671,37 +671,42 @@ func TestOpShards(t *testing.T) {
 	}
 }
 
-// Only staging files past the age go; entries, the format record and other files stay however old.
+// Staging files go once their ctime is past the age, whatever their mtime says; entries, the format
+// record and files outside KR/ stay.
 func TestRemoveStaleStaging(t *testing.T) {
 	dir := ringCipherdir(t)
 	writeEntry(t, dir, 0, testEntry("kek", 0))
 	writeRingFile(t, dir, keyRingFormatName, []byte("{}"))
 	writeRingFile(t, dir, keyRingXattrLock, nil)
-	writeRingFile(t, dir, ".tmp.dead.1", []byte("x"))
-	writeRingFile(t, dir, ".tmp.live.2", []byte("x"))
-	if err := os.WriteFile(opsPath(dir, ".tmp.dead.3"), []byte("x"), 0600); err != nil {
+	writeRingFile(t, dir, ".tmp.a.1", []byte("x"))
+	writeRingFile(t, dir, ".tmp.b.2", []byte("x"))
+	if err := os.WriteFile(opsPath(dir, ".tmp.c.3"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-2 * time.Hour)
-	for _, p := range []string{"00000", keyRingFormatName, keyRingXattrLock, ".tmp.dead.1"} {
-		if err := os.Chtimes(filepath.Join(KeyRingDir(dir), p), old, old); err != nil {
+	// The mtime another host sees on a fresh exclusive create, before its creator sets the time.
+	verifier := time.Unix(1300000, 0)
+	for _, p := range []string{"00000", keyRingFormatName, keyRingXattrLock, ".tmp.a.1"} {
+		if err := os.Chtimes(filepath.Join(KeyRingDir(dir), p), verifier, verifier); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.Chtimes(opsPath(dir, ".tmp.dead.3"), old, old); err != nil {
-		t.Fatal(err)
 	}
 	kr, err := LoadKeyRing(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	kr.RemoveStaleStaging(time.Hour)
-	want := []string{".tmp.live.2", "00000", keyRingFormatName, keyRingNodesDir, keyRingOpsDir, keyRingXattrLock}
+	want := []string{".tmp.a.1", ".tmp.b.2", "00000", keyRingFormatName, keyRingNodesDir, keyRingOpsDir, keyRingXattrLock}
 	slices.Sort(want)
 	if got := ringNames(t, dir); !slices.Equal(got, want) {
-		t.Errorf("KR holds %v, want %v", got, want)
+		t.Errorf("after a sweep for an hour's age KR holds %v, want %v", got, want)
 	}
-	if _, err := os.Stat(opsPath(dir, ".tmp.dead.3")); err != nil {
+	kr.RemoveStaleStaging(0)
+	want = []string{"00000", keyRingFormatName, keyRingNodesDir, keyRingOpsDir, keyRingXattrLock}
+	slices.Sort(want)
+	if got := ringNames(t, dir); !slices.Equal(got, want) {
+		t.Errorf("after a sweep for any age KR holds %v, want %v", got, want)
+	}
+	if _, err := os.Stat(opsPath(dir, ".tmp.c.3")); err != nil {
 		t.Errorf("a file outside KR/ was touched: %v", err)
 	}
 }

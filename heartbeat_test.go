@@ -915,6 +915,158 @@ func TestRingChangedByAnotherHostSuspends(t *testing.T) {
 	}
 }
 
+// hangKeyRing makes r's key-ring calls wait as on a hung cipherdir, with ringWait short, until answer is
+// called. A refresh holds ringLock across its storage I/O.
+func hangKeyRing(t *testing.T, r *keyRotator) (answer func()) {
+	t.Helper()
+	prev := ringWait
+	ringWait = 50 * time.Millisecond
+	r.ringLock.Lock()
+	var once sync.Once
+	answer = func() {
+		once.Do(func() {
+			ringWait = prev
+			r.ringLock.Unlock()
+		})
+	}
+	t.Cleanup(answer)
+	return answer
+}
+
+// tickWithin runs one tick, failing if it takes longer than a hung key ring may hold it.
+func tickWithin(t *testing.T, m *keyServiceMonitor) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		m.tick()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a tick waited on the key ring's storage")
+	}
+}
+
+// waitForStalledCall waits until the key-ring call m left running has returned, without collecting it.
+func waitForStalledCall(t *testing.T, m *keyServiceMonitor) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(m.stalled) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the stalled key-ring call did not return")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// assertRecovered fails unless the stalled call was collected and the last tick struck nothing.
+func assertRecovered(t *testing.T, m *keyServiceMonitor) {
+	t.Helper()
+	if m.stalled != nil || m.rotateFailures != 0 {
+		t.Errorf("after the key ring answered: stalled call pending = %v, rotateFailures = %d", m.stalled != nil, m.rotateFailures)
+	}
+}
+
+// A refusal suspends within one tick while the key ring's storage hangs, and the first tick after it
+// answers resumes.
+func TestRefusalSuspendsWhileTheKeyRingHangs(t *testing.T) {
+	r := newRotator(t)
+	hb := &fakeHeartbeater{err: fmt.Errorf("gateway: %w", tkc.ErrDenied)}
+	m, code := newTestMonitor(t, r, hb)
+	answer := hangKeyRing(t, r)
+	tickWithin(t, m)
+	assertServing(t, m, code, true)
+	if len(hb.events) != 1 {
+		t.Fatalf("%d heartbeats sent, want 1", len(hb.events))
+	}
+	answer()
+	waitForStalledCall(t, m)
+	hb.err = nil
+	m.tick()
+	assertServing(t, m, code, false)
+	assertRecovered(t, m)
+}
+
+// While the key ring's storage hangs each tick strikes, whether or not a rekey is pending, and the ring
+// refresh in between waits on nothing. The first tick after it answers resumes.
+func TestHungKeyRingStrikes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		hb   *fakeHeartbeater
+	}{
+		{"no command", &fakeHeartbeater{}},
+		{"rekey", &fakeHeartbeater{rekeyUntil: 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRotator(t)
+			m, code := newTestMonitor(t, r, c.hb)
+			answer := hangKeyRing(t, r)
+			for i := 1; i <= heartbeatFailureLimit; i++ {
+				tickWithin(t, m)
+				assertServing(t, m, code, i == heartbeatFailureLimit)
+				start := time.Now()
+				m.refreshRing()
+				if d := time.Since(start); d >= ringWait {
+					t.Errorf("a ring refresh behind a stalled call took %v", d)
+				}
+			}
+			answer()
+			waitForStalledCall(t, m)
+			tickWithin(t, m)
+			assertServing(t, m, code, false)
+			assertRecovered(t, m)
+		})
+	}
+}
+
+// A stalled key-ring call that returns a failure that suspends at once suspends the mount when it is
+// collected, by a refresh or by a tick, and the next tick resumes; one that returns another failure only
+// logs.
+func TestStalledCallsLateFailure(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		err           error
+		wantSuspended bool
+	}{
+		{"fatal", fmt.Errorf("%w: test", errRotationFatal), true},
+		{"refused", fmt.Errorf("gateway: %w", tkc.ErrDenied), true},
+		{"ring changed", fmt.Errorf("%w: test", errRingChanged), true},
+		{"outage", errors.New("connection refused"), false},
+	} {
+		for _, collect := range []string{"refresh", "tick"} {
+			t.Run(c.name+" by "+collect, func(t *testing.T) {
+				m, code := newTestMonitor(t, newRotator(t), nil)
+				prev := ringWait
+				ringWait = 10 * time.Millisecond
+				t.Cleanup(func() { ringWait = prev })
+				release := make(chan struct{})
+				if err := m.onRing(func() error { <-release; return c.err }); !errors.Is(err, errRingStalled) {
+					t.Fatalf("onRing = %v, want errRingStalled", err)
+				}
+				ringWait = prev
+				close(release)
+				waitForStalledCall(t, m)
+				if collect == "refresh" {
+					m.refreshRing()
+				} else {
+					m.tick()
+				}
+				assertServing(t, m, code, c.wantSuspended)
+				if m.stalled != nil {
+					t.Error("the stalled call was not collected")
+				}
+				if !c.wantSuspended && m.rotateFailures != 0 {
+					t.Errorf("rotateFailures = %d; a late failure that does not suspend at once must not strike", m.rotateFailures)
+				}
+				m.tick()
+				assertServing(t, m, code, false)
+				assertRecovered(t, m)
+			})
+		}
+	}
+}
+
 // A head another mount published that will not unwrap leaves the mount writing under the key it has,
 // which every mount holds, until a rotation is demanded.
 func TestStuckHeadServes(t *testing.T) {
