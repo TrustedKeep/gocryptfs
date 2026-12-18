@@ -26,12 +26,15 @@ fail() {
 }
 
 TK_VERSION="$(jq -re '.tkfs.version' version.json)"
+# Untracked files count: they are in the build context.
+GIT_DIRTY=false
+[[ -z "$(git status --porcelain)" ]] || GIT_DIRTY=true
 if git describe --tags --exact-match &>/dev/null; then
   GIT_TAG="$(git describe --tags --exact-match)"
   if [[ "${GIT_TAG}" != *"-tk${TK_VERSION}" ]]; then
     fail "git tag (${GIT_TAG}) doesn't name the committed TKFS version (${TK_VERSION}): tag it v<gocryptfs version>-tk${TK_VERSION}"
   fi
-  if [[ -n "$(git status --porcelain)" ]]; then
+  if "${GIT_DIRTY}"; then
     fail "the working tree differs from ${GIT_TAG}: commit, stash or remove the changes before building a release"
   fi
   PRODUCT_VERSION="v${TK_VERSION}"
@@ -42,7 +45,7 @@ NEAREST_TAG="$(git describe --tags --no-abbrev --no-long --no-dirty HEAD)"
 TK_RELEASE="$(git rev-list --count "${NEAREST_TAG}..HEAD")"
 GIT_VERSION="$(git rev-parse HEAD)"
 GIT_DESCRIBE="$(git describe --tags --dirty)"
-export PRODUCT_VERSION GIT_VERSION GIT_DESCRIBE TK_VERSION TK_RELEASE
+export PRODUCT_VERSION GIT_VERSION GIT_DESCRIBE GIT_DIRTY TK_VERSION TK_RELEASE
 
 # The builder image is tagged with go.mod's major.minor.
 GO_VERSION="${GO_VERSION:-$(grep -Eo -m1 '^go +[0-9]+[.][0-9]+' go.mod | awk '{print $2}')}"
