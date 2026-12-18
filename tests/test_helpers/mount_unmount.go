@@ -19,6 +19,7 @@ import (
 	"github.com/rfjakob/gocryptfs/v2/internal/configfile"
 )
 
+// The splice fd is a /dev/null that go-fuse v2.10+ keeps open (upstream c30f9889).
 // gocryptfs may hold up to maxCacheFds open for caching
 // Keep in sync with fusefrontend.dirCacheSize. Plus one for go-fuse (splice fd).
 // TODO: How to share this constant without causing an import cycle?!
