@@ -199,7 +199,7 @@ func doMount(args *argContainer) {
 	// Start serving before we tell anyone we are ready: a supervisor that probes the moment it
 	// sees the ready signal would otherwise race us and get a connection refused. The port was
 	// bound long before this, so all that is left is to accept on it.
-	serveHealthCheck(healthCheckLn)
+	serveHealthCheck(healthCheckLn, args._keyGate)
 
 	tlog.Info.Println(tlog.ColorGreen + "Filesystem mounted and ready." + tlog.ColorReset)
 
@@ -297,15 +297,19 @@ func listenHealthCheck(portArg int) net.Listener {
 	return ln
 }
 
-// serveHealthCheck answers on the already-bound listener. Split from the bind so the bind can fail
-// early, before there is a mount to leave behind.
-func serveHealthCheck(ln net.Listener) {
+// serveHealthCheck answers on the already-bound listener: 200, or 503 while the gate is suspended.
+// Split from the bind so the bind can fail early, before there is a mount to leave behind.
+func serveHealthCheck(ln net.Listener, gate *keyGate) {
 	if ln == nil {
 		return
 	}
 	tlog.Info.Printf("Serving health checks on %v", ln.Addr())
 	pingSvr := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if gate.suspended.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		}),
 	}
