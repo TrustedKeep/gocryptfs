@@ -838,8 +838,8 @@ func TestMonitorFlushOpCountsAtUnmountRunsOnce(t *testing.T) {
 	if err := a.refresh(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.cEnc.EnsureKey(1); err == nil {
-		t.Error("a closed rotator learned a sibling's entry")
+	if err := readUnder(a, 1); !errors.Is(err, contentenc.ErrKeyMissing) {
+		t.Errorf("a closed rotator reads a sibling's entry as %v, want ErrKeyMissing", err)
 	}
 	if *code != -1 {
 		t.Errorf("exit code = %d, want none", *code)

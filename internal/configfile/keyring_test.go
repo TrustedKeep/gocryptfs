@@ -671,7 +671,7 @@ func TestOpShards(t *testing.T) {
 	}
 }
 
-// Staging files go once their ctime is past the age, whatever their mtime says; entries, the format
+// Staging files go once their ctime is before the cutoff, whatever their mtime says; entries, the format
 // record and files outside KR/ stay.
 func TestRemoveStaleStaging(t *testing.T) {
 	dir := ringCipherdir(t)
@@ -694,17 +694,17 @@ func TestRemoveStaleStaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kr.RemoveStaleStaging(time.Hour)
+	kr.RemoveStaleStaging(time.Now().Add(-time.Hour))
 	want := []string{".tmp.a.1", ".tmp.b.2", "00000", keyRingFormatName, keyRingNodesDir, keyRingOpsDir, keyRingXattrLock}
 	slices.Sort(want)
 	if got := ringNames(t, dir); !slices.Equal(got, want) {
-		t.Errorf("after a sweep for an hour's age KR holds %v, want %v", got, want)
+		t.Errorf("after a sweep an hour back KR holds %v, want %v", got, want)
 	}
-	kr.RemoveStaleStaging(0)
+	kr.RemoveStaleStaging(time.Now().Add(time.Second))
 	want = []string{"00000", keyRingFormatName, keyRingNodesDir, keyRingOpsDir, keyRingXattrLock}
 	slices.Sort(want)
 	if got := ringNames(t, dir); !slices.Equal(got, want) {
-		t.Errorf("after a sweep for any age KR holds %v, want %v", got, want)
+		t.Errorf("after a sweep up to now KR holds %v, want %v", got, want)
 	}
 	if _, err := os.Stat(opsPath(dir, ".tmp.c.3")); err != nil {
 		t.Errorf("a file outside KR/ was touched: %v", err)

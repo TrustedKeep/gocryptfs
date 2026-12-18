@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/cipher"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -596,13 +597,16 @@ func TestFlushOpCountsBadShardIsDue(t *testing.T) {
 // testFileID is the file ID the cross-mount checks encrypt under.
 var testFileID = bytes.Repeat([]byte{7}, 16)
 
+// testBlockNo is the block number the cross-mount checks encrypt under.
+const testBlockNo = 3
+
 // assertCrossRead checks that names w encrypts under idx, and content when idx is w's write key, r
 // decrypts: both hold the key that is on disk at idx.
 func assertCrossRead(t *testing.T, w, r *keyRotator, idx uint16) {
 	t.Helper()
 	if idx == w.cEnc.WriteKeyIdx() {
-		ct := slices.Clone(w.cEnc.EncryptBlock([]byte("payload"), 3, testFileID))
-		if pt, err := r.cEnc.DecryptBlock(ct, 3, testFileID); err != nil || string(pt) != "payload" {
+		ct := slices.Clone(w.cEnc.EncryptBlock([]byte("payload"), testBlockNo, testFileID))
+		if pt, err := r.cEnc.DecryptBlock(ct, testBlockNo, testFileID); err != nil || string(pt) != "payload" {
 			t.Errorf("index %d: content written by one mount reads back as (%q, %v) in the other", idx, pt, err)
 		}
 	}
@@ -614,6 +618,16 @@ func assertCrossRead(t *testing.T, w, r *keyRotator, idx uint16) {
 	if name, err := r.nameTransform.DecryptName(cname, iv, idx); err != nil || name != "file" {
 		t.Errorf("index %d: a name encrypted by one mount decrypts as (%q, %v) in the other", idx, name, err)
 	}
+}
+
+// readUnder reads, through r's content path, a block naming idx. ErrKeyMissing means r cannot get that key;
+// any other error is the forged block failing authentication.
+func readUnder(r *keyRotator, idx uint16) error {
+	// Any non-zero fill: zeros read as a hole.
+	blk := bytes.Repeat([]byte{1}, int(r.cEnc.CipherBS()))
+	binary.BigEndian.PutUint16(blk, idx)
+	_, err := r.cEnc.DecryptBlock(blk, testBlockNo, testFileID)
+	return err
 }
 
 // assertConverged checks that both mounts hold every entry on disk, write under its head, and agree
@@ -763,11 +777,9 @@ func TestRotatorLaggingASibling(t *testing.T) {
 	if got := a.cEnc.WriteKeyIdx(); got != 4 {
 		t.Errorf("a's write index = %d after a miss on 4, want 4", got)
 	}
-	// Writing into a sibling's newer file, as doWrite does.
+	// Writing into a sibling's newer file, as doWrite does: read its block, then write.
 	rotate(b, rotateTrigger{manual: true}, 5)
-	if err := a.cEnc.EnsureKey(5); err != nil {
-		t.Fatal(err)
-	}
+	assertCrossRead(t, b, a, 5)
 	assertCrossRead(t, a, b, 5)
 	// A name under an index a does not hold yet.
 	rotate(b, rotateTrigger{manual: true}, 6)
@@ -779,8 +791,8 @@ func TestRotatorLaggingASibling(t *testing.T) {
 	if name, err := a.nameTransform.DecryptName(cname, iv, 6); err != nil || name != "dir" {
 		t.Errorf("a decrypts b's name under 6 as (%q, %v)", name, err)
 	}
-	if err := a.cEnc.EnsureKey(100); !errors.Is(err, contentenc.ErrKeyMissing) {
-		t.Errorf("EnsureKey past the head = %v, want ErrKeyMissing", err)
+	if err := readUnder(a, 100); !errors.Is(err, contentenc.ErrKeyMissing) {
+		t.Errorf("reading past the head = %v, want ErrKeyMissing", err)
 	}
 	assertConverged(t, dir, a, b)
 }
@@ -803,8 +815,8 @@ func TestRotatorRefreshLoadsAGapAsAHole(t *testing.T) {
 	if got := b.cEnc.WriteKeyIdx(); got != 2 {
 		t.Errorf("write index = %d, want 2", got)
 	}
-	if err := b.cEnc.EnsureKey(1); !errors.Is(err, contentenc.ErrKeyMissing) {
-		t.Errorf("EnsureKey(1) = %v, want ErrKeyMissing", err)
+	if err := readUnder(b, 1); !errors.Is(err, contentenc.ErrKeyMissing) {
+		t.Errorf("reading under the hole = %v, want ErrKeyMissing", err)
 	}
 	assertCrossRead(t, a, b, 2)
 }
@@ -838,8 +850,8 @@ func TestRotatorUnlearnableEntryBacksOff(t *testing.T) {
 	if r.learnOnMiss(idx) {
 		t.Error("learnOnMiss reported an unwrappable index as held")
 	}
-	if err := r.cEnc.EnsureKey(idx); !errors.Is(err, contentenc.ErrKeyMissing) {
-		t.Errorf("EnsureKey = %v, want ErrKeyMissing", err)
+	if err := readUnder(r, idx); !errors.Is(err, contentenc.ErrKeyMissing) {
+		t.Errorf("reading under it = %v, want ErrKeyMissing", err)
 	}
 	if got := r.backoff[idx]; got != learnBackoffMin {
 		t.Errorf("backoff = %v after misses within it, want %v: a miss inside the backoff must not unwrap", got, learnBackoffMin)
