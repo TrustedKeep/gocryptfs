@@ -77,7 +77,7 @@ One DN, node ID and, on EC2, machine that a filesystem mounts with. TrustedGatew
 
 ### Suspension
 
-The state of a mounted filesystem that TrustedGateway has refused, that has lost contact with it, or whose key ring another host has changed. A suspended filesystem stays mounted, but its file operations fail with "Permission denied". It resumes by itself once TrustedGateway accepts it again, except after a key-ring change, which needs a remount.
+The state of a mounted filesystem that TrustedGateway has refused, that has lost contact with it, whose key ring another host has changed, or whose cipherdir storage has stopped answering. A suspended filesystem stays mounted, but its file operations fail with "Permission denied". It resumes by itself once TrustedGateway accepts it again and its storage answers, except after a key-ring change, which needs a remount.
 
 ### Instance Binding
 
@@ -480,7 +480,7 @@ A suspended filesystem stays mounted, but almost every file operation on it fail
 File operations on <mountpoint> now fail (permission denied) until the key service vouches for this mount again.
 ```
 
-The filesystem resumes by itself, without a remount, at the first heartbeat that TrustedGateway accepts, and TKFS logs, unless *-q* is set:
+The filesystem resumes by itself, without a remount, at the first heartbeat after the cause is fixed, and TKFS logs, unless *-q* is set:
 
 ```
 File operations on <mountpoint> resume.
@@ -494,6 +494,7 @@ File operations on <mountpoint> resume.
 | The host's CA is removed from **Trusted CAs** | After 3 failed heartbeats, about 15 minutes | The CA is added again |
 | The host's certificate expires | After 3 failed heartbeats, about 15 minutes | A valid certificate is installed and the mount restarted |
 | TrustedGateway requires binding and the instance fails the binding check | At the next heartbeat, within 5 minutes | The filesystem is remounted on the bound machine, or its binding is removed and it is remounted |
+| The storage under the cipherdir stops answering, such as a hung NFS server | After 3 heartbeats, about 15 minutes | The storage answers again |
 | Another host adds a key to the key ring of a filesystem mounted without *-sharedstorage* | Within about 10 seconds | The filesystem is remounted |
 
 A suspended filesystem keeps its keys in memory. **To remove a filesystem's keys from a host's memory, stop its mount.**
@@ -668,7 +669,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 
 | Symptom | Cause | What to do |
 |--------------------|------------------|--------------------|
-| Every file operation fails with "Permission denied", but the filesystem is still mounted | The filesystem is suspended | Check the journal, the **Instances** tab, Access Control and the network path to TrustedGateway |
+| Every file operation fails with "Permission denied", but the filesystem is still mounted | The filesystem is suspended | Check the journal, the **Instances** tab, Access Control, the network path to TrustedGateway and the storage under the cipherdir |
 | Start fails with "x509: certificate signed by unknown authority" | gateway-ca.cert.pem does not hold the gateway CA | Download the gateway CA again |
 | Start fails with "x509: certificate is not valid for ... but wanted to match ..." | The gateway host is not named in TrustedGateway's certificate | Add the name to the gateway's *AltNames* |
 | Start fails with "connection refused" on port 7083 | No trusted CA has been added yet, or a firewall blocks the port | Add a trusted CA; open port 7083 |
