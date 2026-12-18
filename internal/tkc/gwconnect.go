@@ -278,9 +278,6 @@ func (g *gwConnector) Close() error {
 	return nil
 }
 
-// post sends body as JSON to a gateway route and decodes the JSON response. A non-2xx
-// status is an error, and a 403, or the 409 a gateway requiring binding gives a
-// -sharedstorage mount, wraps ErrDenied.
 // caHint adds the remedy when the gateway's certificate does not chain to the CA file.
 func (g *gwConnector) caHint(err error) error {
 	var unknown x509.UnknownAuthorityError
@@ -291,6 +288,9 @@ func (g *gwConnector) caHint(err error) error {
 	return err
 }
 
+// post sends body as JSON to a gateway route and decodes the JSON response. A non-2xx
+// status is an error, and a 403, or the 409 a gateway requiring binding gives a
+// -sharedstorage mount, wraps ErrDenied.
 func (g *gwConnector) post(path string, body, out any) error {
 	if g.client == nil {
 		return fmt.Errorf("gateway client not initialized")
