@@ -4,56 +4,56 @@ import (
 	"os"
 	"sync"
 
-	"github.com/TrustedKeep/tkutils/v2/kem"
 	"github.com/rfjakob/gocryptfs/v2/internal/exitcodes"
 	"github.com/rfjakob/gocryptfs/v2/internal/tlog"
 )
 
 var (
-	c        KMSConnector
+	dkc      DataKeyConnector
 	initOnce sync.Once
 )
 
-const (
-	EnvelopeIDLength   = 36 //UUID length, including the hyphens
-	EnvelopeIDAttrName = "user.envID"
-	WrappedKeyAttrName = "user.wrapped"
-
-	NameTransformEnvName = "eme_fn_key"
-)
-
-// KMSConnector connects the encryptor to a KMS
-type KMSConnector interface {
-	GetKey(path []byte) (key []byte, err error)
-	GetEnvelopeKey(id string) (key kem.Kem, err error)
-	CreateEnvelopeKey(ktStr string, name string) (id string, key kem.Kem, err error)
-	GetCurrentKeyID() string
-	SetCurrentKeyID(string)
+// ConnectOptions configures Connect. MockAWS concerns binding, which is the gateway's, so the search
+// connector does not take it.
+type ConnectOptions struct {
+	GatewayHost    string
+	GatewayCertDir string
+	// NodeID identifies this mount on every call.
+	NodeID string
+	// MockStoreID names the mock's key store: the config's NodeID, so mock mounts share a store only when
+	// they share a config NodeID.
+	MockStoreID   string
+	MockKMS       bool
+	MockAWS       bool
+	Search        bool
+	SharedStorage bool
 }
 
-// Connect starts up our connection to the KMS.  Should be the first thing we do.
-func Connect(tbHost, id string, mockAWS, mockKMS, isSearch bool) {
+// Connect establishes the KEK data-key connector, once: with -search, keep, or Nexus when the ramdisk's
+// gw.provider says so; an in-process mock with -mock-kms; and TrustedGateway otherwise. The instance
+// identity lives in the key ring, which is not loaded yet, so the caller hands it over with
+// DataKey().AdoptIdentity.
+func Connect(o ConnectOptions) {
 	initOnce.Do(func() {
-		if isSearch {
+		switch {
+		case o.Search:
 			tlog.Info.Printf("Opening TrustedSearch key provider")
-			c = newSearchConnector()
-			return
+			dkc = newSearchConnector(o.NodeID, o.SharedStorage)
+		case o.MockKMS:
+			tlog.Info.Printf("Opening mock gateway local store")
+			dkc = newMockGatewayConnector(o.MockStoreID, "")
+		default:
+			tlog.Info.Printf("Connecting to TrustedGateway: %s", o.GatewayHost)
+			dkc = newGatewayConnector(o.GatewayHost, o.GatewayCertDir, o.NodeID, o.MockAWS, o.SharedStorage)
 		}
-		if mockKMS {
-			tlog.Info.Printf("Opening mock KMS local store")
-			c = newMockConnector(id)
-			return
-		}
-		tlog.Info.Printf("Connecting to TrustedBoundary: %s", tbHost)
-		c = newtbConnector(tbHost, id, mockAWS)
 	})
 }
 
-// Get retrieves the connection to the KMS
-func Get() KMSConnector {
-	if nil == c {
-		tlog.Fatal.Printf("Attempted to retrieve Boundary connection before initialization")
+// DataKey retrieves the KEK data-key connector established by Connect.
+func DataKey() DataKeyConnector {
+	if dkc == nil {
+		tlog.Fatal.Printf("Attempted to retrieve data-key connector before initialization")
 		os.Exit(exitcodes.Other)
 	}
-	return c
+	return dkc
 }

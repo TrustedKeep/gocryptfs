@@ -83,6 +83,27 @@ func TestFiltered(t *testing.T) {
 	}
 }
 
+// The key ring is reserved in the root like gocryptfs.conf: the mount would otherwise let its user
+// delete the ring, or reach its entries through it.
+func TestKeyRingFiltered(t *testing.T) {
+	p := pDir + "/" + configfile.KeyRingFileName
+	if err := os.WriteFile(p, []byte("foo"), 0600); err == nil {
+		t.Errorf("creating %q should have failed but didn't", p)
+	}
+	if err := os.Mkdir(p, 0700); err == nil {
+		t.Errorf("mkdir %q should have failed but didn't", p)
+	}
+	if err := os.Remove(p); err == nil {
+		t.Errorf("removing %q should have failed but didn't", p)
+	}
+	if _, err := os.Stat(p + "/00000"); err == nil {
+		t.Errorf("ring entry %q is reachable through the mount", p+"/00000")
+	}
+	if fi, err := os.Stat(configfile.KeyRingDir(cDir)); err != nil || !fi.IsDir() {
+		t.Errorf("key ring: %v, %v", fi, err)
+	}
+}
+
 // TestInoReuseEvil makes it appear that a directory and a file share the
 // same inode number.
 // Only works on filesystems that recycle inode numbers (ext4 does),

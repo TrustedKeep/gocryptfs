@@ -56,7 +56,7 @@ package_static_binary() {
 		exit 1
 	fi
 
-	# Build man pages gocryptfs.1 & gocryptfs-xray.1
+	# Build man page gocryptfs.1
 	./Documentation/MANPAGE-render.bash > /dev/null
 
 	local ARCH
@@ -70,8 +70,7 @@ package_static_binary() {
 	TARGZ=$TARBALL.gz
 
 	tar --owner=root --group=root --create -vf "$TARBALL" gocryptfs
-	tar --owner=root --group=root --append -vf "$TARBALL" -C gocryptfs-xray gocryptfs-xray
-	tar --owner=root --group=root --append -vf "$TARBALL" -C Documentation gocryptfs.1 gocryptfs-xray.1
+	tar --owner=root --group=root --append -vf "$TARBALL" -C Documentation gocryptfs.1
 
 	gzip -f "$TARBALL"
 
