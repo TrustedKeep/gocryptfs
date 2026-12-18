@@ -312,7 +312,7 @@ On Debian, install the new package with `apt install ./trustedkeep-tkfsv2_<versi
 
 The upgrade does not restart a running mount: the old version keeps running until the service restarts. A restart unmounts the filesystem, so stop the applications that use it first.
 
-The upgrade keeps an edited tkfsv2.conf. On rpm systems, the new default is saved beside it as tkfsv2.conf.rpmnew. The upgrade replaces /usr/lib/systemd/system/tkfsv2.service, so make local changes to the service with `systemctl edit tkfsv2`. Service files copied for a second filesystem are not upgraded.
+The upgrade keeps an edited tkfsv2.conf. If the new package also changes the default, rpm saves the new default beside it as tkfsv2.conf.rpmnew. On Debian, apt asks what to do with the edited file instead: the default answer, N, keeps it and saves the new default as tkfsv2.conf.dpkg-dist. To upgrade without the question, add `-o Dpkg::Options::=--force-confold` to the apt command. The upgrade replaces /usr/lib/systemd/system/tkfsv2.service, so make local changes to the service with `systemctl edit tkfsv2`. Service files copied for a second filesystem are not upgraded.
 
 ### Removing TKFS
 
@@ -325,7 +325,7 @@ rpm -e trustedkeep-tkfsv2
 
 On Debian, remove it with `apt remove trustedkeep-tkfsv2`.
 
-Removing the package leaves the cipherdir and the mountpoint, and the certificates and any extra settings files in /etc/tkfsv2. **Deleting a cipherdir destroys its data.** If the mountpoint was made immutable, clear the attribute with `chattr -i <mountpoint>` before removing it. On TrustedGateway, block or forget the host's instances.
+Removing the package leaves the cipherdir and the mountpoint, and the certificates and any extra settings files in /etc/tkfsv2. On rpm systems, an edited tkfsv2.conf is saved as tkfsv2.conf.rpmsave. On Debian, `apt remove` keeps tkfsv2.conf and `apt purge` deletes it. **Deleting a cipherdir destroys its data.** If the mountpoint was made immutable, clear the attribute with `chattr -i <mountpoint>` before removing it. On TrustedGateway, block or forget the host's instances.
 
 ## Creating a Filesystem
 
@@ -645,12 +645,14 @@ A mount that fails to start exits with one of these codes. A running mount does 
 | 0 | Unmounted normally | No |
 | 1 | Invalid option, missing *-gateway-cert-dir*, read-only first mount, or memory lock failed | Yes |
 | 6 | The cipherdir is missing or not a directory, is not empty at *-init*, or holds data but no key ring | Yes |
+| 7 | The first mount could not create the cipherdir's root gocryptfs.diriv | Yes |
 | 8 | gocryptfs.conf or a key-ring entry is damaged, or gocryptfs.conf does not match the one the filesystem was first mounted with | Yes |
 | 10 | The mountpoint is missing, not empty, or inside the cipherdir | Yes |
 | 11 | A certificate file is missing or invalid, or a key-ring entry is missing | Yes |
 | 15 | Stopped by the service (counted as success) | No |
 | 19 | The kernel refused the FUSE mount | Yes |
-| 23 | gocryptfs.conf cannot be read: the cipherdir was never initialized | Yes |
+| 23 | gocryptfs.conf, the key-ring directory or a key-ring entry cannot be read: the cipherdir was never initialized, or a permission or I/O error | Yes |
+| 24 | The key ring cannot be written, for example because the cipherdir is read-only or full | Yes |
 | 26 | *-fsck* found corrupt files | — |
 | 27 | The cipherdir is a TKFS v1 filesystem | Yes |
 | 31 | The health check port is in use | Yes |
