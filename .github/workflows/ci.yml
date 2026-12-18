@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron:  '0 12 * * *' # Every day noon UTC
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os:
+          - "ubuntu-24.04"
+          - "ubuntu-24.04-arm"
+      # Don't cancel everything when one fails
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    steps:
+
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0 # Make "git describe" work
+
+    # No cache: it would hold compiled tkutils, which is private, and this repo is public.
+    - name: Install Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    # Looks like Github Actions leaks fds to child processes
+    # https://github.com/actions/runner/issues/1188
+    - run: ls -l /proc/self/fd
+
+    # tkutils is private. Only this step's env carries the token.
+    - name: Download modules
+      env:
+        GOPRIVATE: github.com/TrustedKeep
+        GIT_CONFIG_COUNT: 1
+        GIT_CONFIG_KEY_0: url.https://${{ secrets.BUILD_TOKEN }}@github.com/TrustedKeep/.insteadOf
+        GIT_CONFIG_VALUE_0: https://github.com/TrustedKeep/
+      run: go mod download
+
+    # CI platform specific setup steps happen here
+    - run: sudo apt-get install -qq fuse3 libssl-dev
+
+    # Fix "/usr/bin/fusermount: option allow_other only allowed if 'user_allow_other' is set in /etc/fuse.conf"
+    # and "/usr/bin/fusermount3: too many FUSE filesystems mounted"
+    - run: echo -e 'user_allow_other\nmount_max = 10000' | sudo tee -a /etc/fuse.conf && cat /etc/fuse.conf
+
+    # Build static binary. Not uploaded: it links tkutils.
+    - run: ./build-without-openssl.bash
+
+    # Actual test steps are in the Makefile.
+    # Every TKFS mount calls mlockall, which fails under Ubuntu's default 8 MiB memlock limit.
+    - run: sudo prlimit --pid $$ --memlock=unlimited:unlimited && make ci
