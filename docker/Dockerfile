@@ -59,7 +59,7 @@ EOF
 # The product: what the OS packages carry, laid out as they install it.
 FROM ${REPO}trustedkeep/runner:latest AS base
 RUN apt-get update && apt-get install -y --no-install-recommends fuse3 && rm -rf /var/lib/apt/lists/*
-ENV TKFS_HOME=/usr/local/tkfsv2
+ENV TKFS_HOME=/opt/tkfsv2
 ENV PATH=${TKFS_HOME}/bin:${PATH}
 COPY --from=sbom /sbom/ ${TKFS_HOME}/sbom/
 COPY --from=builder /out/tkfsv2 ${TKFS_HOME}/bin/tkfsv2

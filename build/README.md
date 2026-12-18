@@ -41,20 +41,22 @@ release candidate. `make all_os_packages` packages both architectures before it 
 
 | Path | |
 | --- | --- |
-| `/usr/local/tkfsv2/bin/tkfsv2` | The TKFS binary |
+| `/opt/tkfsv2/bin/tkfsv2` | The TKFS binary |
 | `/usr/lib/systemd/system/tkfsv2.service` | The mount |
-| `/usr/local/tkfsv2/conf/tkfsv2.conf` | The mount's settings, kept on upgrade |
-| `/usr/local/tkfsv2/certs/` | The host's gateway certificates |
-| `/usr/local/tkfsv2/sbom/` | The SBOM |
-| `/usr/local/tkfsv2/doc/LICENSES` | gocryptfs's license|
+| `/etc/tkfsv2/tkfsv2.conf` | The mount's settings, kept on upgrade |
+| `/etc/tkfsv2/certs/` | The host's gateway certificates |
+| `/var/lib/tkfsv2/` | Holds the default cipherdir, `data` |
+| `/opt/tkfsv2/sbom/` | The SBOM |
+| `/opt/tkfsv2/doc/LICENSES` | gocryptfs's license|
 
-The layout follows keep's `/usr/local/trustedkms`.
+The layout follows the [Filesystem Hierarchy Standard](https://refspecs.linuxfoundation.org/FHS_3.0/fhs/index.html): settings in `/etc`,
+host state in `/var/lib`, and the rest in `/opt`.
 
 The rpm depends on `fuse`, the deb on `fuse3`.
 
 ## Running the mount
 
-Put three files in `/usr/local/tkfsv2/certs`:
+Put three files in `/etc/tkfsv2/certs`:
 
 - `client.cert.pem` and `client.key.pem`, the host's client certificate and key, from a CA uploaded under
   **Trusted CAs** on the gateway's TKFS page, with the certificate's DN allowed under **Access Control**;
@@ -64,14 +66,14 @@ Put three files in `/usr/local/tkfsv2/certs`:
 Then:
 
 ```bash
-mkdir -p /usr/local/tkfsv2/data /mnt/tkfsv2
-chmod 700 /usr/local/tkfsv2/data    # keeps other users out of the cipherdir
+mkdir -p /var/lib/tkfsv2/data /mnt/tkfsv2
+chmod 700 /var/lib/tkfsv2/data    # keeps other users out of the cipherdir
 chattr +i /mnt/tkfsv2    # the bare mountpoint refuses writes, so nothing lands there unencrypted while the mount is down
-/usr/local/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway>:7083 /usr/local/tkfsv2/data
+/opt/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway>:7083 /var/lib/tkfsv2/data
 systemctl enable --now tkfsv2
 ```
 
-The paths, the certificate directory and the options are in `/usr/local/tkfsv2/conf/tkfsv2.conf`.
+The paths, the certificate directory and the options are in `/etc/tkfsv2/tkfsv2.conf`.
 
 The unit waits up to 5 minutes for the mount to be ready, restarts it after a failure, and leaves it stopped after a refusal at start
 (exit codes 33, 35 and 38). An upgrade does not restart a running mount.
@@ -80,11 +82,11 @@ A second mount needs its own settings, with their own cipherdir, mountpoint and 
 and its own copy of the unit, which upgrades leave alone:
 
 ```bash
-cp /usr/local/tkfsv2/conf/tkfsv2.conf /usr/local/tkfsv2/conf/second.conf    # then edit it
+cp /etc/tkfsv2/tkfsv2.conf /etc/tkfsv2/second.conf    # then edit it
 mkdir -p <its CIPHERDIR> <its MOUNTPOINT>
 chattr +i <its MOUNTPOINT>
-/usr/local/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway>:7083 <its CIPHERDIR>
-sed 's|conf/tkfsv2.conf|conf/second.conf|' /usr/lib/systemd/system/tkfsv2.service \
+/opt/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway>:7083 <its CIPHERDIR>
+sed 's|/etc/tkfsv2/tkfsv2.conf|/etc/tkfsv2/second.conf|' /usr/lib/systemd/system/tkfsv2.service \
   > /etc/systemd/system/tkfsv2-second.service
 systemctl daemon-reload
 systemctl enable --now tkfsv2-second

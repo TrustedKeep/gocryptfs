@@ -139,7 +139,7 @@ ownership="$(id -u):$(id -g)"
 # are built from.
 sbom_id="$(docker create --platform "${PLATFORM}" "${img}")"
 trap 'docker rm -v "${sbom_id}" >/dev/null 2>&1' EXIT
-docker cp "${sbom_id}:/usr/local/tkfsv2/sbom/." ./output/sbom/
+docker cp "${sbom_id}:/opt/tkfsv2/sbom/." ./output/sbom/
 chown -R "${ownership}" ./output/sbom
 
 # nfpm assembles the shipped packages, so its version is pinned and its .deb must match goreleaser's

@@ -19,36 +19,39 @@ vendor: "Two Six Technologies"
 homepage: "https://twosixtech.com/"
 license: "Commercial"
 contents:
-  # Laid out like keep's /usr/local/trustedkms. Owned, so removing the package removes them.
-  - dst: /usr/local/tkfsv2
+  # Laid out per the Filesystem Hierarchy Standard (FHS). Owned, so removing the package removes them once empty.
+  - dst: /opt/tkfsv2
     type: dir
-  - dst: /usr/local/tkfsv2/bin
+  - dst: /opt/tkfsv2/bin
     type: dir
-  - dst: /usr/local/tkfsv2/conf
+  - dst: /opt/tkfsv2/doc
     type: dir
-  - dst: /usr/local/tkfsv2/doc
+  - dst: /etc/tkfsv2
     type: dir
   # The host's gateway certificates: client.cert.pem, client.key.pem and gateway-ca.cert.pem.
-  - dst: /usr/local/tkfsv2/certs
+  - dst: /etc/tkfsv2/certs
     type: dir
     file_info:
       mode: 0700
+  # Holds the default cipherdir.
+  - dst: /var/lib/tkfsv2
+    type: dir
   - src: /build/resources/tkfsv2.conf
-    dst: /usr/local/tkfsv2/conf/tkfsv2.conf
+    dst: /etc/tkfsv2/tkfsv2.conf
     type: config|noreplace
     file_info:
       mode: 0640
-  - src: /usr/local/tkfsv2/bin/tkfsv2
-    dst: /usr/local/tkfsv2/bin/tkfsv2
+  - src: /opt/tkfsv2/bin/tkfsv2
+    dst: /opt/tkfsv2/bin/tkfsv2
     file_info:
       mode: 0755
 
   # The product's bill of materials, covering the binary above.
-  - src: /usr/local/tkfsv2/sbom
-    dst: /usr/local/tkfsv2/sbom
+  - src: /opt/tkfsv2/sbom
+    dst: /opt/tkfsv2/sbom
     type: tree
   - src: /build/resources/LICENSES
-    dst: /usr/local/tkfsv2/doc/LICENSES
+    dst: /opt/tkfsv2/doc/LICENSES
     file_info:
       mode: 0644
   - src: /build/resources/tkfsv2.service
