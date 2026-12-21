@@ -1,7 +1,9 @@
-name: CI
+name: Build and test
 
 on:
   push:
+    branches:
+      - tkfs-v2
   pull_request:
   workflow_dispatch:
   schedule:
@@ -12,30 +14,69 @@ permissions:
 
 jobs:
   build:
+    name: ${{ matrix.os }}, FIPS ${{ matrix.fips }}
     strategy:
       matrix:
         os:
           - "ubuntu-24.04"
           - "ubuntu-24.04-arm"
+        # Shipped binaries run with FIPS on, and GODEBUG=fips140=off turns it off.
+        fips:
+          - "on"
+          - "off"
       # Don't cancel everything when one fails
       fail-fast: false
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
 
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0 # Make "git describe" work
 
-    # No cache: it would hold compiled tkutils, which is private, and this repo is public.
-    - name: Install Go
-      uses: actions/setup-go@v7
+    # Later steps run this branch's code and its modules, and the shared role can also
+    # push images and use S3 and KMS. So this session may only pull the builder image,
+    # and only the login step gets its credentials.
+    - name: Get ECR credentials
+      id: aws
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
       with:
-        go-version-file: go.mod
-        cache: false
+        role-to-assume: arn:aws:iam::824638282610:role/githubActionsRole
+        aws-region: us-east-1
+        role-duration-seconds: 900
+        inline-session-policy: >-
+          {"Version":"2012-10-17","Statement":[
+          {"Effect":"Allow","Action":"ecr:GetAuthorizationToken","Resource":"*"},
+          {"Effect":"Allow","Action":["ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],
+          "Resource":"arn:aws:ecr:us-east-1:824638282610:repository/trustedkeep/builder"}]}
+        output-credentials: true
+        output-env-credentials: false
 
-    # Looks like Github Actions leaks fds to child processes
-    # https://github.com/actions/runner/issues/1188
-    - run: ls -l /proc/self/fd
+    - name: Log in to ECR
+      id: ecr
+      uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      env:
+        AWS_REGION: us-east-1
+        AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+
+    # Release builds compile in this image, the tag docker/build_images.sh picks.
+    # make ci builds with its Go, which carries TrustedKeep's FIPS modules.
+    - name: Install Go from the release builder image
+      env:
+        REGISTRY: ${{ steps.ecr.outputs.registry }}
+      run: |
+        image="$REGISTRY/trustedkeep/builder:$(grep -Eo -m1 '^go +[0-9]+[.][0-9]+' go.mod | awk '{print $2}')"
+        docker pull -q "$image"
+        docker logout "$REGISTRY"
+        cid="$(docker create "$image")"
+        docker cp "$cid:/usr/local/go" "$RUNNER_TEMP/go"
+        docker rm "$cid"
+        echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/go/bin/go" version
 
     # tkutils is private. Only this step's env carries the token.
     - name: Download modules
@@ -47,15 +88,15 @@ jobs:
       run: go mod download
 
     # CI platform specific setup steps happen here
-    - run: sudo apt-get install -qq fuse3 libssl-dev
+    - run: sudo apt-get install -qq fuse3
 
-    # Fix "/usr/bin/fusermount: option allow_other only allowed if 'user_allow_other' is set in /etc/fuse.conf"
-    # and "/usr/bin/fusermount3: too many FUSE filesystems mounted"
+    # Non-root tests mount with -allow_other or -force_owner, which fusermount3 refuses
+    # without user_allow_other. Upstream raised mount_max after occasional
+    # "too many FUSE filesystems mounted" failures.
     - run: echo -e 'user_allow_other\nmount_max = 10000' | sudo tee -a /etc/fuse.conf && cat /etc/fuse.conf
 
-    # Build static binary. Not uploaded: it links tkutils.
-    - run: ./build-without-openssl.bash
-
-    # Actual test steps are in the Makefile.
-    # Every TKFS mount calls mlockall, which fails under Ubuntu's default 8 MiB memlock limit.
-    - run: sudo prlimit --pid $$ --memlock=unlimited:unlimited && make ci
+    # Actual build and test steps are in the Makefile. Nothing is uploaded: the binaries link tkutils.
+    - name: "Test: go vet, unit, FUSE and root tests (make ci)"
+      env:
+        GODEBUG: fips140=${{ matrix.fips }}
+      run: make ci

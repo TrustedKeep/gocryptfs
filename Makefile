@@ -12,9 +12,10 @@ root_test:
 	./build.bash
 
 # Need to use TMPDIR=/var/tmp as TestOverlay fails on tmpfs.
-	cd tests/root_test && go test -c && sudo TMPDIR=/var/tmp ./root_test.test -test.v
+# sudo would drop GODEBUG, which can turn FIPS mode off.
+	cd tests/root_test && go test -c && sudo TMPDIR=/var/tmp GODEBUG="$$GODEBUG" ./root_test.test -test.v
 
-	cd tests/cli && go test -c && sudo ./cli.test -test.v -test.run=TestDirectMount
+	cd tests/cli && go test -c && sudo GODEBUG="$$GODEBUG" ./cli.test -test.v -test.run=TestDirectMount
 
 .phony: format
 format:
@@ -33,14 +34,20 @@ uninstall:
 	rm -f "$(DESTDIR)/usr/share/man/man1/gocryptfs.1"
 	rm -f "$(DESTDIR)/usr/share/licenses/gocryptfs/LICENSE"
 
+# ci builds as docker/Dockerfile does, so it needs the Go from the trustedkeep/builder image.
+ci: export GOFIPS140 = $(shell sed -n 's/^ENV GOFIPS140=//p' docker/Dockerfile)
+ci: export GOTOOLCHAIN = local
+ci: export CGO_ENABLED = 0
 .phony: ci
 ci:
+	@test -n "$$GOFIPS140" || { echo "ci: no ENV GOFIPS140 in docker/Dockerfile"; exit 1; }
 	uname -a ; go version ; openssl version
 	df -Th / /tmp /var/tmp
 
 	./build-without-openssl.bash
 	./build.bash
-	./test.bash
+# Every TKFS mount calls mlockall, which fails under Ubuntu's default 8 MiB memlock limit.
+	sudo prlimit --pid $$$$ --memlock=unlimited:unlimited && ./test.bash
 	make root_test
 	./crossbuild.bash
 
