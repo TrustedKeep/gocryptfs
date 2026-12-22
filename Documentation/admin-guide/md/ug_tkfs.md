@@ -611,6 +611,8 @@ Replace a certificate before it expires, or its mounts are suspended.
 
 ## Migrating from TKFS v1
 
+TKFS v2 no longer needs TrustedBoundary: each host connects to TrustedGateway, where an administrator chooses which hosts may connect and can block a host or a filesystem. It is also faster: in a PostgreSQL benchmark on the same host, TKFS v2 processed XX% more transactions per second than v1.
+
 TKFS v2 cannot read a v1 cipherdir, so migrate by copying the data from the v1 mountpoint to the v2 one. TKFS v1 runs as the tkfs service and mounts /cipher on /data, with its health check on port 8000 by default. TKFS v2 uses different files, services, directories and ports, so both run on the same host during the migration. The v2 cipherdir needs room for a full copy of the data, plus about 1%.
 
 To migrate a host:
