@@ -339,7 +339,7 @@ Give every mount of a cipherdir running at the same time its own NodeID, or the
 key service sees them as one instance. A writable mount using a live writable
 mount's NodeID is refused (**exit code 37**), with or without "-sharedstorage";
 a read-only mount is not checked. On NFS the NFS server holds that lock, and
-after the host holding it crashes or loses the network it keeps refusing the
+after the host holding it crashes or loses the network it can keep refusing the
 NodeID until that host's lease expires (90 seconds by default).
 
 #### -nodev

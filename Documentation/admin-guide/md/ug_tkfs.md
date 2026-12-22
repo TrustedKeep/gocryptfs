@@ -185,7 +185,7 @@ A TKFS host can connect only with a client certificate that chains to one of the
 
 ![Add Trusted CA](./images/tkfs-add-ca.png){width=90%}
 
-Every certificate added must be a CA certificate.
+Every certificate added must be a CA certificate. TrustedGateway applies an added CA within 40 seconds
 
 The table lists each CA's Subject, Issuer, Expires date and SHA-256 Fingerprint.
 
@@ -316,7 +316,7 @@ The upgrade keeps an edited tkfsv2.conf. If the new package also changes the def
 
 ### Removing TKFS
 
-Stop and disable the service before removing the package:
+Stop and disable the service, and the service of any additional TKFS filesystems, before removing the package:
 
 ```
 systemctl disable --now tkfsv2
@@ -325,7 +325,7 @@ rpm -e trustedkeep-tkfsv2
 
 On Debian, remove it with `apt remove trustedkeep-tkfsv2`.
 
-Removing the package leaves the cipherdir and the mountpoint, and the certificates and any extra settings files in /etc/tkfsv2. On rpm systems, an edited tkfsv2.conf is saved as tkfsv2.conf.rpmsave. On Debian, `apt remove` keeps tkfsv2.conf and `apt purge` deletes it. **Deleting a cipherdir destroys its data.** If the mountpoint was made immutable, clear the attribute with `chattr -i <mountpoint>` before removing it. On TrustedGateway, block or forget the host's instances.
+Removing the package leaves the cipherdir and the mountpoint, the certificates and any extra settings files in /etc/tkfsv2, and service files copied to /etc/systemd/system. On rpm systems, an edited tkfsv2.conf is saved as tkfsv2.conf.rpmsave. On Debian, `apt remove` keeps tkfsv2.conf and `apt purge` deletes it. **Deleting a cipherdir destroys its data.** If the mountpoint was made immutable, clear the attribute with `chattr -i <mountpoint>` before removing it. On TrustedGateway, block or forget the host's instances.
 
 ## Creating a Filesystem
 
@@ -424,7 +424,7 @@ TKFS logs to the journal (`journalctl -u tkfsv2`). Add *-q* to *TKFS_OPTS* to le
 
 The service restarts a failed mount every 30 seconds, with no limit. It does not restart after exit codes 33, 35 and 38. Fix the cause, then start the service again. See Troubleshooting for the exit codes.
 
-Some other failures also need an administrator, such as a TKFS v1 cipherdir (exit code 27) or a node ID already in use (exit code 37). The service retries those every 30 seconds until they are fixed.
+Some other failures also need an administrator, such as a TKFS v1 cipherdir (exit code 27), a gateway CA or gateway host that does not match TrustedGateway's certificate (exit code 36), or a node ID already in use (exit code 37). The service retries those every 30 seconds until they are fixed.
 
 ### Health Check
 
@@ -460,7 +460,7 @@ Both filesystems can use the same certificates. Package upgrades do not update t
 
 ## Key Rotation and Rekeying
 
-TKFS moves a filesystem to a new data key automatically after 2^30^ (1,073,741,824) encryption operations under one key, about 4 TB of data written. *-rotate-op-threshold* lowers that number. Automatic rotation cannot be turned off.
+TKFS moves a filesystem to a new data key automatically after 2^30^ (1,073,741,824) encryption operations under one key, about 4 TB of data written. *-rotate-op-threshold* lowers that number. The count is checked before mounting and at each heartbeat, every 5 minutes. Automatic rotation cannot be turned off.
 
 A TrustedGateway administrator can also rekey an instance: click **Rekey** in the instance's menu on the **Instances** tab and confirm. The instance moves to a new data key at its next heartbeat, within 5 minutes. If it is not mounted, it moves the next time it mounts read-write with the same DN, node ID and machine. A read-only mount leaves the rekey pending. The rekey is complete when the instance's **Key Index** changes and its **Key Created** time is later than the request. With *-sharedstorage*, the other mounts of the filesystem move to the new key as well.
 
@@ -568,7 +568,7 @@ Rotation and rekeying are shared: when one mount moves to a new key, the others 
 >
 > - *-fsck* notices a mount only on its own host. Stop the filesystem's mounts on every host before running it.
 > - On NFS, a host can still find a file under a name another host renamed or deleted for up to a minute, until its NFS client's cache expires. Directory listings are current.
-> - If a host crashes or loses its network, its node ID stays in use for about 90 seconds, until the NFS server's lease on it expires. A mount that uses that node ID on another host fails with exit code 37 until then, and the service retries it.
+> - If a host crashes or loses its network, its node ID can stay in use for up to about 90 seconds, until the NFS server's lease on it expires. A mount that uses that node ID on another host fails with exit code 37 until then, and the service retries it. If the host comes back after another mount has taken its node ID, both mounts keep running with it: stop one of them.
 
 Without *-sharedstorage*, a second mount of a cipherdir on the same host is refused (exit code 32), and a mount whose key ring gains a key from another host is suspended until it is remounted.
 
@@ -661,7 +661,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 | 33 | TrustedGateway refused the instance or its certificate | No |
 | 34 | A rotation required before mounting failed | Yes |
 | 35 | The gateway requires binding, which a *-sharedstorage* mount cannot use | No |
-| 36 | TrustedGateway could not be reached | Yes |
+| 36 | TrustedGateway could not be reached, or its certificate could not be verified | Yes |
 | 37 | Another mount of the filesystem uses the same node ID | Yes |
 | 38 | The filesystem uses XChaCha20-Poly1305, which FIPS mode refuses | No |
 
@@ -671,7 +671,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 |--------------------|------------------|--------------------|
 | Every file operation fails with "Permission denied", but the filesystem is still mounted | The filesystem is suspended | Check the journal, the **Instances** tab, Access Control, the network path to TrustedGateway and the storage under the cipherdir |
 | Start fails with "x509: certificate signed by unknown authority" | gateway-ca.cert.pem does not hold the gateway CA | Download the gateway CA again |
-| Start fails with "x509: certificate is not valid for ... but wanted to match ..." | The gateway host is not named in TrustedGateway's certificate | Add the name to the gateway's *AltNames* |
+| Start fails with "x509: certificate is valid for ..., not &lt;gateway host&gt;" | The gateway host is not named in TrustedGateway's certificate | Add the name to the gateway's *AltNames* |
 | Start fails with "connection refused" on port 7083 | No trusted CA has been added yet, or a firewall blocks the port | Add a trusted CA; open port 7083 |
 | Start fails with "The key service refused this instance" (exit code 33) | The DN is not allowed, the instance is blocked, or it failed the binding check | Check **Access Control** and the **Instances** tab, then start the service |
 | Start fails with exit code 37 | Two mounts use one node ID, or the host that last used it crashed less than about 90 seconds ago | Give the second mount its own *-node-id* |
