@@ -9,7 +9,7 @@ ENV GOFIPS140=v1.26.0-tk
 ENV GOTOOLCHAIN=local
 
 # build_images.sh sets these; docker/build.sh leaves them empty.
-ARG GIT_DESCRIBE
+ARG BINARY_VERSION
 ARG GCFLAGS
 ARG LDFLAGS
 
@@ -24,11 +24,11 @@ setup_tk_ssh
 
 cd /src
 mkdir -p /out
-# The context has no .git, so the version build.bash reads from git comes in as GIT_DESCRIBE.
+# The context has no .git, so the version -version prints comes in as BINARY_VERSION.
 ldflags="${LDFLAGS:-}"
-if [ -n "${GIT_DESCRIBE:-}" ]; then
+if [ -n "${BINARY_VERSION:-}" ]; then
   fuse="$(go list -m -f '{{.Version}}' github.com/hanwen/go-fuse/v2)"
-  ldflags="${ldflags} -X main.GitVersion=${GIT_DESCRIBE} -X main.GitVersionFuse=${fuse} -X main.BuildDate=$(date -u +%Y-%m-%d)"
+  ldflags="${ldflags} -X main.GitVersion=${BINARY_VERSION} -X main.GitVersionFuse=${fuse} -X main.BuildDate=$(date -u +%Y-%m-%d)"
 fi
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -gcflags="all=${GCFLAGS:-}" -ldflags="${ldflags}" -o /out/tkfsv2 .
 # The certificate that verifies what -mock-aws proves comes from the tkutils this build uses.

@@ -38,14 +38,16 @@ if git describe --tags --exact-match &>/dev/null; then
     fail "the working tree differs from ${GIT_TAG}: commit, stash or remove the changes before building a release"
   fi
   PRODUCT_VERSION="v${TK_VERSION}"
+  BINARY_VERSION="v${TK_VERSION}"
 else
   PRODUCT_VERSION="$(git rev-parse --abbrev-ref HEAD | sed -E 's#[^0-9A-Za-z_.-]+#_#g' | cut -c1-128)"
+  BINARY_VERSION="v${TK_VERSION}-rc.$(git rev-parse --short=12 HEAD)"
+  "${GIT_DIRTY}" && BINARY_VERSION+="-dirty"
 fi
 NEAREST_TAG="$(git describe --tags --no-abbrev --no-long --no-dirty HEAD)"
 TK_RELEASE="$(git rev-list --count "${NEAREST_TAG}..HEAD")"
 GIT_VERSION="$(git rev-parse HEAD)"
-GIT_DESCRIBE="$(git describe --tags --dirty)"
-export PRODUCT_VERSION GIT_VERSION GIT_DESCRIBE GIT_DIRTY TK_VERSION TK_RELEASE
+export PRODUCT_VERSION GIT_VERSION BINARY_VERSION GIT_DIRTY TK_VERSION TK_RELEASE
 
 # The builder image is tagged with go.mod's major.minor.
 GO_VERSION="${GO_VERSION:-$(grep -Eo -m1 '^go +[0-9]+[.][0-9]+' go.mod | awk '{print $2}')}"

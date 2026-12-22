@@ -14,7 +14,7 @@ variable TK_VERSION {}      // The TKFS version in "version.json"
 variable TK_RELEASE {}      // Commits since the nearest tag; nonzero marks OS packages as release candidates
 variable GO_VERSION {}      // go.mod's "go" directive
 variable GIT_VERSION {}     // The git sha of HEAD
-variable GIT_DESCRIBE {}    // git describe, which -version prints
+variable BINARY_VERSION {}  // What -version prints: "v" + TK_VERSION, plus "-rc.<sha>" off a tag
 variable GIT_DIRTY {}       // "true" if the working tree had uncommitted or untracked changes
 variable PRODUCT_VERSION {} // On a tag, "v" + TK_VERSION; otherwise the current git ref
 variable TARGETARCH {}      // amd64 or arm64
@@ -53,13 +53,13 @@ target "base" {
     "org.opencontainers.image.description" = "TKFS"
   }
   args = {
-    GO_VERSION   = "${GO_VERSION}"
-    REPO         = "${REPO}"
-    GIT_VERSION  = "${GIT_VERSION}"
-    GIT_DESCRIBE = "${GIT_DESCRIBE}"
-    TK_VERSION   = "${TK_VERSION}"
-    LDFLAGS      = "${DEBUG_BUILD ? "" : "-s -w"}"
-    GCFLAGS      = "${DEBUG_BUILD ? "-N -l" : ""}"
+    GO_VERSION     = "${GO_VERSION}"
+    REPO           = "${REPO}"
+    GIT_VERSION    = "${GIT_VERSION}"
+    BINARY_VERSION = "${BINARY_VERSION}"
+    TK_VERSION     = "${TK_VERSION}"
+    LDFLAGS        = "${DEBUG_BUILD ? "" : "-s -w"}"
+    GCFLAGS        = "${DEBUG_BUILD ? "-N -l" : ""}"
   }
   platforms = ["${PLATFORM}"]
   tags = [
