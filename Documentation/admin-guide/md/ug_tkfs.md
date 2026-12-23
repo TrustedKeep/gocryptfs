@@ -259,7 +259,7 @@ An instance's row has a menu with these actions:
 
 A filesystem's summary row has **Block** and, when the filesystem is bound, **Unbind**, which removes its binding (see Instance Binding).
 
-**When TrustedGateway requires binding, Forget on any instance also unbinds its filesystem.** Every running mount of the filesystem is then suspended at its next heartbeat until it is remounted, and the next machine to mount it is bound to it. Do not forget a Refused instance from another machine: block its DN instead.
+**Forget on any instance also unbinds its filesystem.** When TrustedGateway requires binding, every running mount of the filesystem is then suspended at its next heartbeat until it is remounted, and the next machine to mount it is bound to it. Do not forget a Refused instance from another machine: block its DN instead.
 
 ## Installation
 
@@ -285,7 +285,7 @@ The package installs:
 | /var/lib/tkfsv2/ | The directory for the default cipherdir |
 | /usr/lib/systemd/system/tkfsv2.service | The mount's systemd service |
 | /opt/tkfsv2/sbom/ | The software bill of materials |
-| /opt/tkfsv2/doc/LICENSES | Open source licenses |
+| /opt/tkfsv2/doc/LICENSES | The gocryptfs license |
 
 ### Installing the Certificates
 
@@ -388,7 +388,7 @@ journalctl -u tkfsv2
 A successful start logs:
 
 ```
-Process locked to memory
+<time> Process locked to memory
 Connecting to TrustedGateway: <gateway host>:<data-key port>
 Loaded gateway mTLS certificate from /etc/tkfsv2/certs
 Serving health checks on [::]:8002
@@ -647,6 +647,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 |-----|-----------------------------------------------------|---------|
 | 0 | Unmounted normally | No |
 | 1 | Invalid option, missing *-gateway-cert-dir*, read-only first mount, or memory lock failed | Yes |
+| 2 | TKFS crashed; the journal shows the panic | Yes |
 | 6 | The cipherdir is missing or not a directory, is not empty at *-init*, or holds data but no key ring | Yes |
 | 7 | The first mount could not create the cipherdir's root gocryptfs.diriv | Yes |
 | 8 | gocryptfs.conf or a key-ring entry is damaged, or gocryptfs.conf does not match the one the filesystem was first mounted with | Yes |
@@ -658,6 +659,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 | 24 | The key ring cannot be written, for example because the cipherdir is read-only or full | Yes |
 | 26 | *-fsck* found corrupt files | — |
 | 27 | The cipherdir is a TKFS v1 filesystem | Yes |
+| 30 | /dev/null cannot be opened | Yes |
 | 31 | The health check port is in use | Yes |
 | 32 | The filesystem is already mounted on this host | Yes |
 | 33 | TrustedGateway refused the instance or its certificate | No |
@@ -675,7 +677,7 @@ A mount that fails to start exits with one of these codes. A running mount does 
 | Start fails with "x509: certificate signed by unknown authority" | gateway-ca.cert.pem does not hold the gateway CA | Download the gateway CA again |
 | Start fails with "x509: certificate is valid for ..., not &lt;gateway host&gt;" | The gateway host is not named in TrustedGateway's certificate | Add the name to the gateway's *AltNames* |
 | Start fails with "connection refused" on port 7083 | No trusted CA has been added yet, or a firewall blocks the port | Add a trusted CA; open port 7083 |
-| Start fails with "The key service refused this instance" (exit code 33) | The DN is not allowed, the instance is blocked, or it failed the binding check | Check **Access Control** and the **Instances** tab, then start the service |
+| Start fails with "the gateway refused this instance" (exit code 33) | The DN is not allowed, the instance is blocked, or it failed the binding check | Check **Access Control** and the **Instances** tab, then start the service |
 | Start fails with exit code 37 | Two mounts use one node ID, or the host that last used it crashed less than about 90 seconds ago | Give the second mount its own *-node-id* |
 | "WARN: MEMLOCK is not unlimited" | The memory lock limit is too low outside the service | Run TKFS through the tkfsv2 service, or raise the memlock limit |
 | An instance shows as Active after its host was lost | The host could not report the unmount | Use **Forget** on the instance |

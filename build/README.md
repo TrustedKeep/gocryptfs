@@ -84,6 +84,7 @@ and its own copy of the unit, which upgrades leave alone:
 ```bash
 cp /etc/tkfsv2/tkfsv2.conf /etc/tkfsv2/second.conf    # then edit it
 mkdir -p <its CIPHERDIR> <its MOUNTPOINT>
+chmod 700 <its CIPHERDIR>
 chattr +i <its MOUNTPOINT>
 /opt/tkfsv2/bin/tkfsv2 -init -gateway-host <gateway>:7083 <its CIPHERDIR>
 sed 's|/etc/tkfsv2/tkfsv2.conf|/etc/tkfsv2/second.conf|' /usr/lib/systemd/system/tkfsv2.service \
