@@ -1,3 +1,4 @@
 .git
 docker/certs
 docker/search/state
+output

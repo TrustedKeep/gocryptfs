@@ -89,11 +89,11 @@ if [[ $VERBOSE -eq 1 ]]; then
 	EXTRA_ARGS="-p 1"
 fi
 
-#                         We don't want all the subprocesses
-#                              holding the lock file open
-#                                       vvvvv
+#                            We don't want all the subprocesses
+#                                 holding the lock file open
+#                                          vvvvv
 # shellcheck disable=SC2086
-go test -count 1 $EXTRA_ARGS ./... "$@" 200>&-
+go test -count 1 -v $EXTRA_ARGS ./... "$@" 200>&-
 #       ^^^^^^^^
 #   Disable result caching
 

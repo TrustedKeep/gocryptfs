@@ -7,7 +7,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-      args: [GO_VERSION]
+      args: [GO_VERSION, TK_VERSION, GIT_VERSION]
     image: tkfs-mount:local_dev
     # FUSE needs the device and mount permission; Docker's AppArmor profile blocks mount(2).
     devices: [/dev/fuse]

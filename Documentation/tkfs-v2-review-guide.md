@@ -249,9 +249,9 @@ The heartbeat runs every 5 minutes and is not configurable, because it sets the 
 | 200 with keep's `redirect` body (a keep node still unsealing) | `-search`: try the next host, and count it like any outage if none answers. The gateway answers it 502 |
 | Anything else: transport or TLS failure, 401, other 4xx or 5xx | Count it; the third in a row suspends |
 
-A rekey or op-counter rotation that cannot get a new key is retried at the next interval, and the third failing interval in a row suspends. A refusal, a new key wrapped under a KEK other than the filesystem's, or a key ring that cannot take or persist the new entry, suspends at once. Before mounting, any of these ends the mount instead (33, 34 or 35).
+A rekey or op-counter rotation that cannot get a new key is retried at the next interval, and the third failing interval in a row suspends. A refusal, a new key wrapped under a KEK other than the filesystem's, or a key ring that cannot take or persist the new entry, suspends at once. Before mounting, any of these ends the mount instead (33, 34 or 35). The monitor waits on each key-ring call at most 20 s (`onRing`, heartbeat.go), so the heartbeat goes out while the cipherdir's storage hangs: every interval in which a call is still running strikes like a failed rotation, `-ro` included, and a failure it returns late that suspends at once still does.
 
-A running mount is never unmounted by the key service (`keygate.go`): an unmounted mountpoint is an ordinary directory, so a writer that does not notice would put plaintext on the local disk. Suspended, it stays mounted and keeps beating, but every operation fails with EACCES, stat and statfs of the mountpoint included, as do the control socket's EncryptPath and DecryptPath; only release, flush and fsync of what is already open, and the kernel's writeback of pages a mapping has dirtied (refusing it would discard them), still work. It also has the kernel drop the cached pages of files still open (go-fuse ≥ 2.11 makes that notify safe against unmount), so a mapping made before faults instead of reading or changing them; until a file's drop finishes, its mapped pages can still be changed and written back. It resumes at the end of the first interval whose heartbeat is answered, unless a demanded rotation was refused in it or has failed three intervals in a row, with no remount, and reports a mount event as it does, which stamps the record's last-mounted time. An outage spanning three heartbeats (possible after 10 minutes, certain after 15) therefore suspends every filesystem in the tenant that uses the failed service, and they resume within an interval of it ending.
+A running mount is never unmounted by the key service (`keygate.go`): an unmounted mountpoint is an ordinary directory, so a writer that does not notice would put plaintext on the local disk. Suspended, it stays mounted and keeps beating, but every operation fails with EACCES, stat and statfs of the mountpoint included, as do the control socket's EncryptPath and DecryptPath, and the health check answers 503; only release, flush and fsync of what is already open, and the kernel's writeback of pages a mapping has dirtied (refusing it would discard them), still work. It also has the kernel drop the cached pages of files still open (go-fuse ≥ 2.11 makes that notify safe against unmount), so a mapping made before faults instead of reading or changing them; until a file's drop finishes, its mapped pages can still be changed and written back. It resumes at the end of the first interval whose heartbeat is answered, unless a demanded rotation was refused in it or has failed three intervals in a row (stalled key-ring work included), with no remount, and reports a mount event as it does, which stamps the record's last-mounted time. An outage spanning three heartbeats (possible after 10 minutes, certain after 15) therefore suspends every filesystem in the tenant that uses the failed service, and they resume within an interval of it ending.
 
 | Exit code | Meaning |
 |---|---|
@@ -264,7 +264,7 @@ A running mount is never unmounted by the key service (`keygate.go`): an unmount
 | 37 | Another writable mount of the filesystem, on this host or another sharing its storage, is using this mount's NodeID |
 | 38 | The binary runs in FIPS mode, and `-init -xchacha` or the filesystem asked for XChaCha20-Poly1305 |
 
-systemd units should set `RestartPreventExitStatus=33 35 38`, so a mount that failed to start on an outage (36) restarts and a refusal does not.
+systemd units should set `RestartPreventExitStatus=33 35 38`, so a mount that failed to start on an outage (36) restarts and a refusal does not, and `SuccessExitStatus=15`, since a mount SIGTERM unmounted exits 15. The rpm's `tkfsv2.service` (`build/`) sets both.
 
 Rotation is forward-only. A data block keeps its key until a write touches it, a directory keeps its name key, and an inode keeps the xattr-name key of its first xattr, so the root directory's names never rotate. Rotation also does not contain a KEK compromise, since one KEK wraps every entry; the answer to that is a new instance.
 
@@ -492,14 +492,14 @@ The phase design docs were removed from `feature/tkfs-v2` on 2026-10-06; these l
 - [file-format.md](file-format.md): on-disk format v3
 - [Shared storage explainer](https://claude.ai/artifact/R565Bc81rv3nSuKTYiD6wg): Phase 3.5 diagrams
 
-Release PRs, open since 2026-10-08, each from `feature/tkfs-v2`, merged in this order; keep, gatehouse and gocryptfs re-pin tkutils once #88 merges:
+Release PRs, opened 2026-10-08, each from `feature/tkfs-v2`, merged in this order. tkutils #88 merged as v2.18.0, which keep, gatehouse and gocryptfs pin:
 
 | Repo | Release PR | Base |
 |---|---|---|
 | tkutils | [#88](https://github.com/TrustedKeep/tkutils/pull/88) | `master` |
 | keep | [#314](https://github.com/TrustedKeep/keep/pull/314) | `release/v2.16.0` |
 | gatehouse | [#407](https://github.com/TrustedKeep/gatehouse/pull/407) | `release/v2.16.0` |
-| gocryptfs | [#21](https://github.com/TrustedKeep/gocryptfs/pull/21) | `tkfs` |
+| gocryptfs | [#21](https://github.com/TrustedKeep/gocryptfs/pull/21) | `tkfs-v2` |
 
 | Repo | Merged PRs into `feature/tkfs-v2` |
 |---|---|
